@@ -4,3 +4,4 @@ __pycache__/
 /wireproxy.exe
 /vpnbook-wg_*.conf
 /proxy.txt
+/wg-congs

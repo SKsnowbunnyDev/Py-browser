@@ -103,22 +103,30 @@ the hostname in the proxy URL. Use this only when the proxy provider confirms
 the hostname/IP pair. It does not modify Windows DNS or routing, and
 certificate checks are not disabled.
 
-## VPN limitations
+## WireGuard browser-only tunnel
 
-The browser does not include or launch a VPN engine. It can connect through any
-local or remote HTTP/SOCKS proxy that is already running. A proxy by itself is
-not the same as a VPN: it may not carry UDP or every browser subsystem's traffic,
-and it is not a kill switch.
+The **WireGuard** toolbar button can route the browser through a WireGuard
+configuration using the separately installed
+[wireproxy](https://github.com/windtf/wireproxy) userspace helper. Install
+wireproxy yourself and make it available on `PATH`, or select its executable
+when prompted. Select a standard WireGuard `.conf` file to connect; use the
+button again to disconnect.
 
-On Windows, a full OpenVPN or WireGuard tunnel typically installs/configures a
-network adapter or service and requires administrator permission. A
-userspace WireGuard-to-proxy implementation can avoid creating a system
-interface, but it is a separate backend with its own limitations. This project
-does not bundle WireProxy or another VPN backend.
+Py Browser creates a temporary copy of the selected config with a SOCKS5
+listener bound to `127.0.0.1`, then removes that copy when disconnecting or
+normally closing the browser. The original config is not changed. The temporary
+copy contains the WireGuard private key; force-terminating the browser may leave
+that file in the user's temporary directory, so keep that account private and
+remove any `py-browser-wireguard-*` folder left behind after a crash.
 
-The browser disables QUIC and non-proxied WebRTC UDP when started. This reduces
-some bypass paths but does not guarantee that all traffic is routed through the
-proxy. Do not treat this browser as anonymity software or a full-tunnel VPN.
+This is a browser-only userspace tunnel, not a system-wide VPN. The helper is
+not bundled or downloaded automatically. The browser sends its proxied HTTP
+and HTTPS traffic through the local SOCKS5 tunnel; if the helper stops, the
+browser will not fall back to direct connections. UDP and other system
+applications are not routed through WireGuard. The selected config's
+`AllowedIPs` determines what the WireGuard peer carries; for full browser
+routing, include the appropriate default routes (for example,
+`0.0.0.0/0` and `::/0`). The existing QUIC/WebRTC safeguards still apply.
 
 Bookmarks, browsing history, and proxy settings are stored with Qt's per-user
 application settings. Use **History → Clear history** and **Bookmarks → Clear

@@ -2,12 +2,13 @@ import hashlib
 import html
 import os
 import queue
+import shutil
 import threading
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from PySide6.QtCore import QSettings, QStandardPaths, QTimer, QUrl, Qt
+from PySide6.QtCore import QSettings, QStandardPaths, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QPalette
 from PySide6.QtWidgets import (
     QApplication,
@@ -18,6 +19,8 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QLineEdit,
     QMainWindow,
     QMessageBox,
@@ -36,6 +39,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from proxy import validate_proxy_ip_override, validate_proxy_url
 from proxy_list import ProxyProfile, load_proxy_list
 from proxy_router import ProxyRouter, find_working_proxy
+from wireguard_proxy import WireGuardProxy
 HOME_URL = "https://duckduckgo.com"
 
 
@@ -180,8 +184,8 @@ class ProxySettingsDialog(QDialog):
                 "SOCKS5 authentication is unencrypted between the browser and "
                 "the upstream SOCKS5 proxy. Lines in host:port:user:password "
                 "format default to HTTP; prefix them with https:// or socks5:// "
-                "to select another proxy type. "
-                "This does not create a VPN tunnel."
+                "to select another proxy type. WireGuard can be used as a "
+                "browser-only tunnel when wireproxy is installed."
             )
         )
 
@@ -288,6 +292,65 @@ class BrowserPage(QWebEnginePage):
         return view.page()
 
 
+class HistoryTab(QWidget):
+    history_requested = Signal(str)
+    clear_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(28, 24, 28, 28)
+        layout.setSpacing(14)
+
+        header = QHBoxLayout()
+        title = QLabel("History", self)
+        title.setObjectName("historyTitle")
+        header.addWidget(title)
+        header.addStretch(1)
+        clear_button = QPushButton("Clear history", self)
+        clear_button.clicked.connect(self.clear_requested)
+        header.addWidget(clear_button)
+        layout.addLayout(header)
+
+        self.search_input = QLineEdit(self)
+        self.search_input.setPlaceholderText("Search history")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.textChanged.connect(self.filter_entries)
+        layout.addWidget(self.search_input)
+
+        self.entries_list = QListWidget(self)
+        self.entries_list.setObjectName("historyList")
+        self.entries_list.itemActivated.connect(self.open_entry)
+        layout.addWidget(self.entries_list)
+
+    def set_entries(self, entries: list[dict[str, str]]) -> None:
+        self.entries_list.clear()
+        if not entries:
+            empty_item = QListWidgetItem("No history yet")
+            empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.entries_list.addItem(empty_item)
+            return
+
+        for entry in entries:
+            title = entry["title"] or entry["url"]
+            item = QListWidgetItem(f"{title}\n{entry['url']}")
+            item.setData(Qt.ItemDataRole.UserRole, entry["url"])
+            item.setToolTip(entry["url"])
+            self.entries_list.addItem(item)
+        self.filter_entries(self.search_input.text())
+
+    def filter_entries(self, text: str) -> None:
+        query = text.strip().casefold()
+        for index in range(self.entries_list.count()):
+            item = self.entries_list.item(index)
+            item.setHidden(bool(query and query not in item.text().casefold()))
+
+    def open_entry(self, item: QListWidgetItem) -> None:
+        url = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(url, str):
+            self.history_requested.emit(url)
+
+
 class BrowserWindow(QMainWindow):
     def __init__(
         self,
@@ -303,6 +366,7 @@ class BrowserWindow(QMainWindow):
         self.proxy_list_path = proxy_list_path
         self.proxy_list_index = proxy_list_index
         self.proxy_router = proxy_router
+        self.wireguard_proxy: WireGuardProxy | None = None
         self.proxy_route_blocked = bool(proxy_list_path)
         self.settings = QSettings("PyBrowser", "PyBrowser")
 
@@ -310,30 +374,152 @@ class BrowserWindow(QMainWindow):
         self.resize(1280, 820)
         self.setStyleSheet(
             """
-            QMainWindow, QDialog { background: #f3f5f8; color: #202938; }
-            QMenuBar, QToolBar, QStatusBar { background: #ffffff; color: #202938; }
-            QMenuBar::item { color: #202938; padding: 7px 12px; }
-            QMenuBar::item:selected, QMenu::item:selected { background: #e8efff; }
-            QMenu { background: #ffffff; color: #202938; border: 1px solid #d5dbe5; }
-            QMenu::item { color: #202938; padding: 7px 28px 7px 14px; }
-            QToolBar { border: 0; spacing: 6px; padding: 8px; }
-            QToolButton { color: #263449; background: transparent; padding: 7px 9px;
-                          border: 0; border-radius: 7px; }
-            QToolButton:hover { background: #edf2fa; }
-            QLineEdit { color: #202938; background: #f5f7fa;
-                        selection-color: #ffffff; selection-background-color: #2563eb;
-                        border: 1px solid #d5dbe5; border-radius: 12px;
-                        padding: 8px 12px; }
-            QLineEdit:focus { border: 1px solid #4f83ee; background: #ffffff; }
-            QTabWidget::pane { border: 0; background: white; }
-            QTabBar { color: #526176; background: #e8ebf0; }
-            QTabBar::tab { color: #526176; background: #e8ebf0;
-                           padding: 9px 16px; margin-right: 2px; }
-            QTabBar::tab:selected { color: #202938; background: white; }
-            QLabel { color: #263449; }
-            QPushButton { color: #202938; background: #ffffff; padding: 7px 14px;
-                          border: 1px solid #d5dbe5; border-radius: 7px; }
-            QPushButton:hover { background: #edf2fa; }
+            QMainWindow, QDialog {
+                background: #0b1120;
+                color: #e2e8f0;
+                font-family: "Segoe UI";
+                font-size: 10pt;
+            }
+            QMenuBar, QToolBar, QStatusBar, QDockWidget {
+                background: #111827;
+                color: #e2e8f0;
+            }
+            QMenuBar { border-bottom: 1px solid #263449; }
+            QMenuBar::item {
+                color: #cbd5e1;
+                padding: 8px 12px;
+                margin: 3px 2px;
+                border-radius: 6px;
+            }
+            QMenuBar::item:selected, QMenu::item:selected {
+                background: #263b5d;
+                color: #f8fafc;
+            }
+            QMenu {
+                background: #151f30;
+                color: #e2e8f0;
+                border: 1px solid #334155;
+                padding: 5px;
+            }
+            QMenu::item { color: #e2e8f0; padding: 8px 28px 8px 14px; }
+            QToolBar {
+                border: 0;
+                spacing: 8px;
+                padding: 8px;
+            }
+            QToolButton {
+                color: #cbd5e1;
+                background: transparent;
+                padding: 8px 10px;
+                border: 0;
+                border-radius: 8px;
+            }
+            QToolButton:hover { background: #23314a; color: #f8fafc; }
+            QToolButton:pressed { background: #1d4ed8; color: #ffffff; }
+            QLineEdit, QComboBox, QPlainTextEdit {
+                color: #e2e8f0;
+                background: #0b1220;
+                selection-color: #ffffff;
+                selection-background-color: #2563eb;
+                border: 1px solid #334155;
+                border-radius: 9px;
+                padding: 8px 11px;
+            }
+            QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {
+                border: 1px solid #60a5fa;
+            }
+            QLineEdit:disabled { color: #64748b; background: #111827; }
+            QComboBox QAbstractItemView {
+                color: #e2e8f0;
+                background: #151f30;
+                selection-background-color: #263b5d;
+                border: 1px solid #334155;
+            }
+            QLabel#historyTitle {
+                color: #f8fafc;
+                font-size: 18pt;
+                font-weight: 600;
+            }
+            QListWidget#historyList {
+                background: #0b1220;
+                border: 1px solid #263449;
+                border-radius: 10px;
+                padding: 6px;
+            }
+            QListWidget#historyList::item {
+                color: #e2e8f0;
+                padding: 12px;
+                border-bottom: 1px solid #1f2937;
+                border-radius: 6px;
+            }
+            QListWidget#historyList::item:hover { background: #172338; }
+            QListWidget#historyList::item:selected {
+                background: #263b5d;
+                color: #ffffff;
+            }
+            QTabWidget::pane {
+                border: 1px solid #1f2937;
+                background: #0b1120;
+            }
+            QTabBar { color: #94a3b8; background: #111827; }
+            QTabBar::tab {
+                color: #94a3b8;
+                background: #111827;
+                padding: 10px 16px;
+                margin-right: 4px;
+                border-top-left-radius: 8px;
+                border-top-right-radius: 8px;
+            }
+            QTabBar::tab:hover { color: #e2e8f0; background: #1b273a; }
+            QTabBar::tab:selected {
+                color: #f8fafc;
+                background: #0b1120;
+                border-bottom: 2px solid #60a5fa;
+            }
+            QLabel { color: #cbd5e1; }
+            QPushButton {
+                color: #e2e8f0;
+                background: #1f2937;
+                padding: 8px 14px;
+                border: 1px solid #334155;
+                border-radius: 8px;
+            }
+            QPushButton:hover { background: #29384f; border-color: #475569; }
+            QPushButton:pressed { background: #1d4ed8; }
+            QDockWidget::title {
+                background: #111827;
+                color: #cbd5e1;
+                padding: 7px 10px;
+            }
+            QStatusBar { border-top: 1px solid #263449; }
+            QProgressBar {
+                color: #e2e8f0;
+                background: #1f2937;
+                border: 0;
+                border-radius: 5px;
+                text-align: center;
+            }
+            QProgressBar::chunk { background: #3b82f6; border-radius: 5px; }
+            QScrollBar:vertical {
+                width: 10px;
+                background: #111827;
+                margin: 0;
+            }
+            QScrollBar::handle:vertical {
+                min-height: 24px;
+                background: #475569;
+                border-radius: 5px;
+            }
+            QScrollBar::handle:vertical:hover { background: #64748b; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0;
+            }
+            QToolTip {
+                color: #f8fafc;
+                background: #1f2937;
+                border: 1px solid #475569;
+                padding: 5px 8px;
+            }
             """
         )
 
@@ -341,6 +527,7 @@ class BrowserWindow(QMainWindow):
         self.tabs.setDocumentMode(True)
         self.tabs.setMovable(True)
         self.tabs.setTabsClosable(True)
+        self.history_tab: HistoryTab | None = None
         self.tabs.tabCloseRequested.connect(self.close_tab)
         self.tabs.currentChanged.connect(self.update_address_bar)
         self.setCentralWidget(self.tabs)
@@ -367,6 +554,12 @@ class BrowserWindow(QMainWindow):
         self._add_action(toolbar, "Go", self.navigate)
         self._add_action(toolbar, "New tab", lambda: self.add_tab(HOME_URL))
         self._add_action(toolbar, "Bookmark", self.add_bookmark)
+        self._add_action(toolbar, "History", self.open_history_tab)
+        self.wireguard_action = self._add_action(
+            toolbar,
+            "WireGuard",
+            self.toggle_wireguard,
+        )
         self._add_action(toolbar, "Proxy", self.show_proxy_settings)
 
         self.proxy_log = QPlainTextEdit(self)
@@ -386,8 +579,6 @@ class BrowserWindow(QMainWindow):
 
         self.bookmarks_menu = self.menuBar().addMenu("Bookmarks")
         self.bookmarks_menu.aboutToShow.connect(self.populate_bookmarks_menu)
-        self.history_menu = self.menuBar().addMenu("History")
-        self.history_menu.aboutToShow.connect(self.populate_history_menu)
         file_menu = self.menuBar().addMenu("File")
         self._add_menu_action(file_menu, "New tab", lambda: self.add_tab(HOME_URL))
         self._add_menu_action(file_menu, "Close tab", self.close_current_tab)
@@ -424,6 +615,9 @@ class BrowserWindow(QMainWindow):
         self.proxy_file_timer.setInterval(1500)
         self.proxy_file_timer.timeout.connect(self.check_proxy_file_updates)
         self.proxy_file_timer.start()
+        self.wireguard_monitor = QTimer(self)
+        self.wireguard_monitor.setInterval(1000)
+        self.wireguard_monitor.timeout.connect(self.check_wireguard_process)
         self.add_tab(HOME_URL)
         self.refresh_bookmarks_toolbar()
         if self.proxy_list_path:
@@ -435,6 +629,19 @@ class BrowserWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._stop_proxy_scan()
+        self.wireguard_monitor.stop()
+        if self.wireguard_proxy is not None:
+            try:
+                self.wireguard_proxy.close()
+            except (OSError, RuntimeError) as exc:
+                QMessageBox.warning(
+                    self,
+                    "Could not stop WireGuard",
+                    f"Stop the WireGuard helper before closing the browser: {exc}",
+                )
+                event.ignore()
+                return
+            self.wireguard_proxy = None
         super().closeEvent(event)
 
     def _add_page_action(self, toolbar, label, action_type) -> None:
@@ -453,10 +660,11 @@ class BrowserWindow(QMainWindow):
             return
         view.triggerPageAction(action_type)
 
-    def _add_action(self, toolbar, label, callback) -> None:
+    def _add_action(self, toolbar, label, callback) -> QAction:
         action = QAction(label, self)
         action.triggered.connect(lambda checked=False: callback())
         toolbar.addAction(action)
+        return action
 
     def _add_menu_action(self, menu, label, callback) -> None:
         action = QAction(label, self)
@@ -494,12 +702,22 @@ class BrowserWindow(QMainWindow):
             view = self.current_view()
             if view is not None:
                 view.setUrl(QUrl(HOME_URL))
+                return
+            widget = self.tabs.widget(index)
+            if widget is self.history_tab:
+                self.history_tab = None
+            self.tabs.removeTab(index)
+            if widget is not None:
+                widget.deleteLater()
+            self.add_tab(HOME_URL)
             return
         widget = self.tabs.widget(index)
         if isinstance(widget, QWebEngineView):
             self.requested_urls.pop(widget, None)
             self.failed_urls.pop(widget, None)
             self.showing_error_pages.discard(widget)
+        elif widget is self.history_tab:
+            self.history_tab = None
         self.tabs.removeTab(index)
         if widget is not None:
             widget.deleteLater()
@@ -512,6 +730,8 @@ class BrowserWindow(QMainWindow):
         view = self.current_view()
         if view is not None:
             self.navigate_to(target_for_input(self.address_bar.text()))
+        elif self.tabs.currentWidget() is self.history_tab:
+            self.add_tab(target_for_input(self.address_bar.text()))
 
     def navigate_to(self, target: str) -> None:
         view = self.current_view()
@@ -519,6 +739,8 @@ class BrowserWindow(QMainWindow):
             self.requested_urls[view] = target
             self.failed_urls.pop(view, None)
             view.setUrl(QUrl(target))
+        elif self.tabs.currentWidget() is self.history_tab:
+            self.add_tab(target)
 
     def on_url_changed(self, view: QWebEngineView, url: QUrl) -> None:
         index = self.tabs.indexOf(view)
@@ -545,10 +767,14 @@ class BrowserWindow(QMainWindow):
     def update_address_bar(self, _index: int) -> None:
         view = self.current_view()
         if view is None:
+            if self.tabs.currentWidget() is self.history_tab:
+                self.address_bar.clear()
+                self.setWindowTitle("History - Py Browser")
             return
         self.address_bar.setText(
             self.failed_urls.get(view, view.url().toString())
         )
+        self.setWindowTitle(f"{view.title().strip() or 'New tab'} - Py Browser")
         title = view.title().strip() or "Py Browser"
         self.setWindowTitle(f"{title} - Py Browser")
 
@@ -578,7 +804,7 @@ class BrowserWindow(QMainWindow):
         view.setHtml(
             connection_error_html(
                 target,
-                bool(self.proxy_url),
+                bool(self.proxy_url or self.wireguard_proxy),
                 self.proxy_url.lower().startswith("https://"),
                 self.proxy_route_blocked,
             ),
@@ -589,6 +815,8 @@ class BrowserWindow(QMainWindow):
         )
 
     def proxy_status_text(self) -> str:
+        if self.wireguard_proxy is not None:
+            return "Proxy: WireGuard (browser only)"
         return f"Proxy: {self.proxy_url or 'Direct'}"
 
     def append_proxy_log(self, message: str) -> None:
@@ -608,7 +836,7 @@ class BrowserWindow(QMainWindow):
         self,
         profiles: list[ProxyProfile] | None = None,
     ) -> None:
-        if not self.proxy_list_path:
+        if not self.proxy_list_path or self.wireguard_proxy is not None:
             return
         if profiles is None:
             try:
@@ -778,6 +1006,11 @@ class BrowserWindow(QMainWindow):
         if fingerprint == self.proxy_file_signature:
             return
         self.proxy_file_signature = fingerprint
+        if self.wireguard_proxy is not None:
+            self.append_proxy_log(
+                "Proxy list changed; it will be rescanned after WireGuard disconnects."
+            )
+            return
         self.append_proxy_log("Proxy list file changed; blocking traffic during rescan.")
         self.proxy_router.set_blocked()
         self.proxy_route_blocked = True
@@ -808,7 +1041,132 @@ class BrowserWindow(QMainWindow):
         self.proxy_scan_in_progress = False
         self.proxy_scan_pending_profiles = None
 
+    def toggle_wireguard(self) -> None:
+        if self.wireguard_proxy is not None:
+            self.disconnect_wireguard()
+            return
+
+        config_path = str(self.settings.value("wireguard_config_path", ""))
+        if not os.path.isfile(config_path):
+            config_path, _selected_filter = QFileDialog.getOpenFileName(
+                self,
+                "Select WireGuard config",
+                os.path.dirname(config_path) or os.path.abspath("."),
+                "WireGuard configs (*.conf);;All files (*)",
+            )
+        if not config_path:
+            return
+
+        executable_path = str(self.settings.value("wireproxy_path", ""))
+        if not executable_path:
+            executable_path = shutil.which("wireproxy") or ""
+        if not executable_path or not os.path.isfile(executable_path):
+            executable_path, _selected_filter = QFileDialog.getOpenFileName(
+                self,
+                "Locate wireproxy",
+                os.path.dirname(config_path),
+                "wireproxy executable (wireproxy.exe);;All files (*)",
+            )
+        if not executable_path:
+            return
+
+        helper = WireGuardProxy(executable_path, config_path)
+        self._stop_proxy_scan()
+        try:
+            local_proxy_url = helper.start()
+            self.proxy_router.set_proxy(
+                ProxyProfile(local_proxy_url, None, None, 0)
+            )
+        except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
+            try:
+                helper.close()
+            except (OSError, RuntimeError) as cleanup_error:
+                self.append_proxy_log(
+                    f"Could not clean up WireGuard helper: {cleanup_error}"
+                )
+            if self.proxy_list_path:
+                self.proxy_router.set_blocked()
+                self.proxy_route_blocked = True
+                self.start_proxy_scan()
+            self.append_proxy_log(f"Could not start WireGuard: {exc}")
+            QMessageBox.warning(self, "Could not start WireGuard", str(exc))
+            return
+
+        self.wireguard_proxy = helper
+        self.proxy_route_blocked = False
+        self.settings.setValue("wireguard_config_path", config_path)
+        self.settings.setValue("wireproxy_path", executable_path)
+        self.wireguard_action.setText("Disconnect VPN")
+        self.wireguard_monitor.start()
+        self.status_label.setText(self.proxy_status_text())
+        self.append_proxy_log(
+            "WireGuard userspace tunnel started; browser traffic uses its local SOCKS5 proxy."
+        )
+        self.reload_tabs()
+
+    def disconnect_wireguard(self) -> None:
+        helper = self.wireguard_proxy
+        if helper is None:
+            return
+        self.wireguard_monitor.stop()
+        try:
+            helper.close()
+        except (OSError, RuntimeError) as exc:
+            self.append_proxy_log(f"Could not stop WireGuard helper: {exc}")
+            QMessageBox.warning(self, "Could not stop WireGuard", str(exc))
+            return
+
+        self.wireguard_proxy = None
+        try:
+            if self.proxy_list_path:
+                self.proxy_router.set_blocked()
+                self.proxy_route_blocked = True
+            else:
+                profile = (
+                    ProxyProfile(self.proxy_url, None, None, 0)
+                    if self.proxy_url
+                    else None
+                )
+                self.proxy_router.set_proxy(profile, self.proxy_ip)
+                self.proxy_route_blocked = False
+        except (OSError, ValueError) as exc:
+            self.proxy_router.set_blocked()
+            self.proxy_route_blocked = True
+            self.wireguard_action.setText("WireGuard")
+            self.status_label.setText("Proxy route could not be restored")
+            QMessageBox.warning(self, "Could not restore proxy", str(exc))
+            return
+
+        self.wireguard_action.setText("WireGuard")
+        self.status_label.setText(self.proxy_status_text())
+        self.append_proxy_log("WireGuard disconnected.")
+        self.reload_tabs()
+        if self.proxy_list_path:
+            self.start_proxy_scan()
+
+    def check_wireguard_process(self) -> None:
+        helper = self.wireguard_proxy
+        if helper is None or helper.process is None:
+            self.wireguard_monitor.stop()
+            return
+        exit_code = helper.process.poll()
+        if exit_code is None:
+            return
+        self.wireguard_monitor.stop()
+        self.status_label.setText("WireGuard stopped; browser proxy may be unavailable")
+        self.append_proxy_log(
+            f"wireproxy exited with code {exit_code}; browser traffic remains "
+            "routed through the local proxy and will not fall back to direct."
+        )
+
     def show_proxy_settings(self) -> None:
+        if self.wireguard_proxy is not None:
+            QMessageBox.information(
+                self,
+                "WireGuard is connected",
+                "Disconnect WireGuard before changing proxy settings.",
+            )
+            return
         dialog = ProxySettingsDialog(
             self.proxy_url,
             self.proxy_ip,
@@ -930,6 +1288,7 @@ class BrowserWindow(QMainWindow):
         else:
             history.insert(0, {"title": title or url, "url": url})
         self.save_entries("history", history[:100])
+        self.refresh_history_tab()
 
     def add_bookmark(self) -> None:
         view = self.current_view()
@@ -985,20 +1344,20 @@ class BrowserWindow(QMainWindow):
         self.save_entries("bookmarks", [])
         self.refresh_bookmarks_toolbar()
 
-    def populate_history_menu(self) -> None:
-        self.history_menu.clear()
-        history = self.load_entries("history")
-        if not history:
-            self.history_menu.addAction("No history yet").setEnabled(False)
-            return
-        for item in history[:30]:
-            self._add_menu_action(
-                self.history_menu,
-                item["title"] or item["url"],
-                lambda target=item["url"]: self.add_tab(target),
-            )
-        self.history_menu.addSeparator()
-        self._add_menu_action(self.history_menu, "Clear history", self.clear_history)
+    def open_history_tab(self) -> None:
+        if self.history_tab is None or self.tabs.indexOf(self.history_tab) < 0:
+            self.history_tab = HistoryTab(self)
+            self.history_tab.history_requested.connect(self.add_tab)
+            self.history_tab.clear_requested.connect(self.clear_history)
+            index = self.tabs.addTab(self.history_tab, "History")
+        else:
+            index = self.tabs.indexOf(self.history_tab)
+        self.refresh_history_tab()
+        self.tabs.setCurrentIndex(index)
+
+    def refresh_history_tab(self) -> None:
+        if self.history_tab is not None:
+            self.history_tab.set_entries(self.load_entries("history"))
 
     def clear_history(self) -> None:
         answer = QMessageBox.question(
@@ -1010,6 +1369,7 @@ class BrowserWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             return
         self.save_entries("history", [])
+        self.refresh_history_tab()
 
     def handle_download(self, download) -> None:
         downloads_dir = QStandardPaths.writableLocation(
@@ -1056,15 +1416,17 @@ def run_browser(
     app.setOrganizationName("PyBrowser")
     app.setStyle("Fusion")
     palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window, QColor("#f3f5f8"))
-    palette.setColor(QPalette.ColorRole.WindowText, QColor("#202938"))
-    palette.setColor(QPalette.ColorRole.Base, QColor("#ffffff"))
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor("#f5f7fa"))
-    palette.setColor(QPalette.ColorRole.Text, QColor("#202938"))
-    palette.setColor(QPalette.ColorRole.Button, QColor("#ffffff"))
-    palette.setColor(QPalette.ColorRole.ButtonText, QColor("#202938"))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor("#2563eb"))
+    palette.setColor(QPalette.ColorRole.Window, QColor("#0b1120"))
+    palette.setColor(QPalette.ColorRole.WindowText, QColor("#e2e8f0"))
+    palette.setColor(QPalette.ColorRole.Base, QColor("#0b1220"))
+    palette.setColor(QPalette.ColorRole.AlternateBase, QColor("#111827"))
+    palette.setColor(QPalette.ColorRole.Text, QColor("#e2e8f0"))
+    palette.setColor(QPalette.ColorRole.Button, QColor("#1f2937"))
+    palette.setColor(QPalette.ColorRole.ButtonText, QColor("#e2e8f0"))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor("#3b82f6"))
     palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor("#1f2937"))
+    palette.setColor(QPalette.ColorRole.ToolTipText, QColor("#f8fafc"))
     app.setPalette(palette)
     window = BrowserWindow(
         proxy_router,

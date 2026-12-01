@@ -588,7 +588,7 @@ def find_working_proxy(
     cancel: threading.Event,
     on_progress: Callable[[int], None],
     start_index: int = 0,
-    timeout_seconds: float = 2.5,
+    timeout_seconds: float = 1.5,
     on_check: Callable[[int, bool], None] | None = None,
 ) -> tuple[str, int | None]:
     if len(profiles) != len(proxy_ip_overrides):
