@@ -6,7 +6,7 @@ import shutil
 import threading
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from PySide6.QtCore import QSettings, QStandardPaths, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QPalette
@@ -28,8 +28,10 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QStyle,
     QTabWidget,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -41,12 +43,13 @@ from proxy_list import ProxyProfile, load_proxy_list
 from proxy_router import ProxyRouter, find_working_proxy
 from wireguard_proxy import WireGuardProxy
 HOME_URL = "https://duckduckgo.com"
+START_PAGE_URL = "about:pybrowser"
 
 
 def target_for_input(text: str) -> str:
     value = text.strip()
     if not value:
-        return HOME_URL
+        return START_PAGE_URL
 
     lowered = value.lower()
     if lowered.startswith(("http://", "https://", "file://", "about:")):
@@ -57,6 +60,105 @@ def target_for_input(text: str) -> str:
     ):
         return f"https://duckduckgo.com/?q={quote(value)}"
     return f"https://{value}"
+
+
+def _start_page_cards(
+    entries: list[dict[str, str]],
+    empty_message: str,
+) -> str:
+    cards = []
+    for entry in entries[:8]:
+        target = entry["url"]
+        try:
+            parsed = urlsplit(target)
+            hostname = parsed.hostname
+        except ValueError:
+            continue
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not hostname
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            continue
+        title = html.escape(entry["title"] or target)
+        url = html.escape(target, quote=True)
+        hostname = html.escape(hostname)
+        cards.append(
+            f'<a class="card" href="{url}">'
+            f'<span class="card-title">{title}</span>'
+            f'<span class="card-url">{hostname}</span></a>'
+        )
+    if cards:
+        return "".join(cards)
+    return f'<p class="empty">{html.escape(empty_message)}</p>'
+
+
+def start_page_html(
+    bookmarks: list[dict[str, str]],
+    recent_pages: list[dict[str, str]],
+) -> str:
+    shortcut_cards = _start_page_cards(bookmarks, "Bookmark a page to add a shortcut.")
+    recent_cards = _start_page_cards(recent_pages, "Your recent pages will show up here.")
+    return f"""
+        <!doctype html>
+        <html>
+          <head>
+            <meta charset="utf-8">
+            <meta name="color-scheme" content="dark">
+            <title>New tab</title>
+            <style>
+              * {{ box-sizing: border-box; }}
+              body {{ margin: 0; min-height: 100vh; background: #0b1120;
+                     color: #e2e8f0; font: 16px 'Segoe UI', sans-serif; }}
+              main {{ width: min(900px, calc(100% - 40px)); margin: 0 auto;
+                      padding: 11vh 0 64px; }}
+              .brand {{ color: #a78bfa; font-size: 13px; font-weight: 700;
+                        letter-spacing: .12em; text-transform: uppercase; }}
+              h1 {{ margin: 10px 0 8px; color: #f8fafc; font-size: 36px; }}
+              .welcome {{ margin: 0 0 30px; color: #94a3b8; }}
+              form {{ display: flex; gap: 10px; padding: 8px;
+                      background: #151f30; border: 1px solid #334155;
+                      border-radius: 16px; box-shadow: 0 12px 40px #02061766; }}
+              input {{ flex: 1; min-width: 0; padding: 12px 14px; color: #f8fafc;
+                       background: transparent; border: 0; outline: 0;
+                       font: inherit; }}
+              button {{ padding: 0 20px; color: #0b1120; background: #a78bfa;
+                        border: 0; border-radius: 10px; font: inherit;
+                        font-weight: 700; cursor: pointer; }}
+              button:hover {{ background: #c4b5fd; }}
+              section {{ margin-top: 38px; }}
+              h2 {{ margin: 0 0 14px; color: #cbd5e1; font-size: 15px;
+                    font-weight: 650; }}
+              .grid {{ display: grid; grid-template-columns:
+                       repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }}
+              .card {{ display: flex; min-height: 72px; flex-direction: column;
+                       justify-content: center; gap: 7px; padding: 14px 16px;
+                       color: #e2e8f0; background: #111827;
+                       border: 1px solid #263449; border-radius: 12px;
+                       text-decoration: none; transition: background .15s,
+                       border-color .15s, transform .15s; }}
+              .card:hover {{ background: #1b273a; border-color: #7c6bb1;
+                             transform: translateY(-1px); }}
+              .card-title {{ overflow: hidden; font-weight: 600;
+                             text-overflow: ellipsis; white-space: nowrap; }}
+              .card-url, .empty {{ color: #94a3b8; font-size: 13px; }}
+            </style>
+          </head>
+          <body><main>
+            <div class="brand">Py Browser</div>
+            <h1>Where to next?</h1>
+            <p class="welcome">Search the web or pick up where you left off.</p>
+            <form action="{HOME_URL}/" method="get">
+              <input name="q" type="search" placeholder="Search or enter an address"
+                     aria-label="Search the web" autofocus>
+              <button type="submit">Search</button>
+            </form>
+            <section><h2>Shortcuts</h2><div class="grid">{shortcut_cards}</div></section>
+            <section><h2>Recently visited</h2><div class="grid">{recent_cards}</div></section>
+          </main></body>
+        </html>
+    """
 
 
 def connection_error_html(
@@ -351,6 +453,77 @@ class HistoryTab(QWidget):
             self.history_requested.emit(url)
 
 
+class LibrarySidebar(QWidget):
+    url_requested = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 12, 10, 10)
+        layout.setSpacing(10)
+
+        self.search_input = QLineEdit(self)
+        self.search_input.setPlaceholderText("Filter bookmarks and history")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.textChanged.connect(self.filter_entries)
+        layout.addWidget(self.search_input)
+
+        self.tabs = QTabWidget(self)
+        self.tabs.setObjectName("libraryTabs")
+        self.bookmarks_list = QListWidget(self)
+        self.bookmarks_list.setObjectName("libraryList")
+        self.history_list = QListWidget(self)
+        self.history_list.setObjectName("libraryList")
+        self.tabs.addTab(self.bookmarks_list, "Bookmarks")
+        self.tabs.addTab(self.history_list, "History")
+        self.bookmarks_list.itemActivated.connect(self.open_entry)
+        self.history_list.itemActivated.connect(self.open_entry)
+        layout.addWidget(self.tabs)
+
+    def set_entries(
+        self,
+        bookmarks: list[dict[str, str]],
+        history: list[dict[str, str]],
+    ) -> None:
+        self._populate_list(self.bookmarks_list, bookmarks, "No bookmarks yet.")
+        self._populate_list(self.history_list, history, "No history yet.")
+        self.filter_entries(self.search_input.text())
+
+    @staticmethod
+    def _populate_list(
+        target_list: QListWidget,
+        entries: list[dict[str, str]],
+        empty_message: str,
+    ) -> None:
+        target_list.clear()
+        if not entries:
+            empty_item = QListWidgetItem(empty_message)
+            empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+            target_list.addItem(empty_item)
+            return
+        for entry in entries:
+            url = entry["url"]
+            item = QListWidgetItem(f"{entry['title'] or url}\n{url}")
+            item.setData(Qt.ItemDataRole.UserRole, url)
+            item.setToolTip(url)
+            target_list.addItem(item)
+
+    def filter_entries(self, text: str) -> None:
+        query = text.strip().casefold()
+        for target_list in (self.bookmarks_list, self.history_list):
+            for index in range(target_list.count()):
+                item = target_list.item(index)
+                item.setHidden(
+                    item.data(Qt.ItemDataRole.UserRole) is not None
+                    and bool(query and query not in item.text().casefold())
+                )
+
+    def open_entry(self, item: QListWidgetItem) -> None:
+        url = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(url, str):
+            self.url_requested.emit(url)
+
+
 class BrowserWindow(QMainWindow):
     def __init__(
         self,
@@ -457,6 +630,23 @@ class BrowserWindow(QMainWindow):
                 background: #263b5d;
                 color: #ffffff;
             }
+            QListWidget#libraryList {
+                background: #0b1220;
+                border: 0;
+                padding: 2px;
+            }
+            QListWidget#libraryList::item {
+                color: #cbd5e1;
+                padding: 10px 8px;
+                border-bottom: 1px solid #1f2937;
+                border-radius: 6px;
+            }
+            QListWidget#libraryList::item:hover { background: #1b273a; }
+            QListWidget#libraryList::item:selected {
+                color: #ffffff;
+                background: #263b5d;
+            }
+            QTabWidget#libraryTabs::pane { border: 0; }
             QTabWidget::pane {
                 border: 1px solid #1f2937;
                 background: #0b1120;
@@ -527,18 +717,32 @@ class BrowserWindow(QMainWindow):
         self.tabs.setDocumentMode(True)
         self.tabs.setMovable(True)
         self.tabs.setTabsClosable(True)
+        self.tabs.tabBar().setExpanding(False)
+        self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
         self.history_tab: HistoryTab | None = None
         self.tabs.tabCloseRequested.connect(self.close_tab)
         self.tabs.currentChanged.connect(self.update_address_bar)
         self.setCentralWidget(self.tabs)
+        new_tab_button = QToolButton(self)
+        new_tab_button.setText("+")
+        new_tab_button.setToolTip("New tab")
+        new_tab_button.clicked.connect(lambda: self.add_tab(START_PAGE_URL))
+        self.tabs.setCornerWidget(new_tab_button, Qt.Corner.TopRightCorner)
 
         toolbar = QToolBar("Navigation", self)
         toolbar.setMovable(False)
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.addToolBar(toolbar)
         self._add_page_action(toolbar, "Back", QWebEnginePage.WebAction.Back)
         self._add_page_action(toolbar, "Forward", QWebEnginePage.WebAction.Forward)
         self._add_page_action(toolbar, "Reload", QWebEnginePage.WebAction.Reload)
-        self._add_action(toolbar, "Home", lambda: self.navigate_to(HOME_URL))
+        toolbar.addSeparator()
+        self._add_action(
+            toolbar,
+            "Home",
+            lambda: self.navigate_to(START_PAGE_URL),
+            QStyle.StandardPixmap.SP_DirHomeIcon,
+        )
 
         self.address_bar = QLineEdit(self)
         self.address_bar.setClearButtonEnabled(True)
@@ -551,16 +755,44 @@ class BrowserWindow(QMainWindow):
         self.address_bar.returnPressed.connect(self.navigate)
         toolbar.addWidget(self.address_bar)
 
-        self._add_action(toolbar, "Go", self.navigate)
-        self._add_action(toolbar, "New tab", lambda: self.add_tab(HOME_URL))
-        self._add_action(toolbar, "Bookmark", self.add_bookmark)
-        self._add_action(toolbar, "History", self.open_history_tab)
+        toolbar.addSeparator()
+        self._add_action(
+            toolbar,
+            "Go",
+            self.navigate,
+            QStyle.StandardPixmap.SP_ArrowForward,
+        )
+        self._add_action(
+            toolbar,
+            "Bookmark",
+            self.add_bookmark,
+            QStyle.StandardPixmap.SP_DialogSaveButton,
+        )
+        self._add_action(
+            toolbar,
+            "History",
+            self.open_history_tab,
+            QStyle.StandardPixmap.SP_FileDialogDetailedView,
+        )
+        self._add_action(
+            toolbar,
+            "Library",
+            self.toggle_library_sidebar,
+            QStyle.StandardPixmap.SP_DirOpenIcon,
+        )
+        toolbar.addSeparator()
         self.wireguard_action = self._add_action(
             toolbar,
             "WireGuard",
             self.toggle_wireguard,
+            QStyle.StandardPixmap.SP_ComputerIcon,
         )
-        self._add_action(toolbar, "Proxy", self.show_proxy_settings)
+        self._add_action(
+            toolbar,
+            "Proxy",
+            self.show_proxy_settings,
+            QStyle.StandardPixmap.SP_ComputerIcon,
+        )
 
         self.proxy_log = QPlainTextEdit(self)
         self.proxy_log.setReadOnly(True)
@@ -570,8 +802,19 @@ class BrowserWindow(QMainWindow):
         self.proxy_log_dock.setWidget(self.proxy_log)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.proxy_log_dock)
         self.proxy_log_dock.hide()
+
+        self.library_sidebar = LibrarySidebar(self)
+        self.library_sidebar.url_requested.connect(self.add_tab)
+        self.library_dock = QDockWidget("Library", self)
+        self.library_dock.setObjectName("libraryDock")
+        self.library_dock.setWidget(self.library_sidebar)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.library_dock)
+        self.library_dock.hide()
+        self.library_dock.visibilityChanged.connect(self.on_library_visibility_changed)
+
         view_menu = self.menuBar().addMenu("View")
         view_menu.addAction(self.proxy_log_dock.toggleViewAction())
+        view_menu.addAction(self.library_dock.toggleViewAction())
 
         self.bookmarks_toolbar = QToolBar("Bookmarks", self)
         self.bookmarks_toolbar.setMovable(False)
@@ -580,7 +823,11 @@ class BrowserWindow(QMainWindow):
         self.bookmarks_menu = self.menuBar().addMenu("Bookmarks")
         self.bookmarks_menu.aboutToShow.connect(self.populate_bookmarks_menu)
         file_menu = self.menuBar().addMenu("File")
-        self._add_menu_action(file_menu, "New tab", lambda: self.add_tab(HOME_URL))
+        self._add_menu_action(
+            file_menu,
+            "New tab",
+            lambda: self.add_tab(START_PAGE_URL),
+        )
         self._add_menu_action(file_menu, "Close tab", self.close_current_tab)
         self._add_menu_action(file_menu, "Quit", self.close)
 
@@ -597,6 +844,7 @@ class BrowserWindow(QMainWindow):
         self.requested_urls: dict[QWebEngineView, str] = {}
         self.failed_urls: dict[QWebEngineView, str] = {}
         self.showing_error_pages: set[QWebEngineView] = set()
+        self.start_page_views: set[QWebEngineView] = set()
         self.proxy_scan_results: queue.Queue[
             tuple[int, str, int | None]
         ] = queue.Queue()
@@ -618,7 +866,7 @@ class BrowserWindow(QMainWindow):
         self.wireguard_monitor = QTimer(self)
         self.wireguard_monitor.setInterval(1000)
         self.wireguard_monitor.timeout.connect(self.check_wireguard_process)
-        self.add_tab(HOME_URL)
+        self.add_tab(START_PAGE_URL)
         self.refresh_bookmarks_toolbar()
         if self.proxy_list_path:
             self.start_proxy_scan()
@@ -645,7 +893,13 @@ class BrowserWindow(QMainWindow):
         super().closeEvent(event)
 
     def _add_page_action(self, toolbar, label, action_type) -> None:
-        action = QAction(label, self)
+        icons = {
+            "Back": QStyle.StandardPixmap.SP_ArrowBack,
+            "Forward": QStyle.StandardPixmap.SP_ArrowForward,
+            "Reload": QStyle.StandardPixmap.SP_BrowserReload,
+        }
+        action = QAction(self.style().standardIcon(icons[label]), label, self)
+        action.setToolTip(label)
         action.triggered.connect(
             lambda checked=False, selected=action_type: self.reload_or_act(selected)
         )
@@ -660,8 +914,19 @@ class BrowserWindow(QMainWindow):
             return
         view.triggerPageAction(action_type)
 
-    def _add_action(self, toolbar, label, callback) -> QAction:
-        action = QAction(label, self)
+    def _add_action(
+        self,
+        toolbar,
+        label,
+        callback,
+        icon: QStyle.StandardPixmap | None = None,
+    ) -> QAction:
+        action = (
+            QAction(self.style().standardIcon(icon), label, self)
+            if icon is not None
+            else QAction(label, self)
+        )
+        action.setToolTip(label)
         action.triggered.connect(lambda checked=False: callback())
         toolbar.addAction(action)
         return action
@@ -683,8 +948,14 @@ class BrowserWindow(QMainWindow):
             lambda: self.add_tab("about:blank"),
         )
         view.setPage(page)
+        is_start_page = url == START_PAGE_URL
+        if is_start_page:
+            self.start_page_views.add(view)
         index = self.tabs.addTab(view, "New tab")
         self.tabs.setCurrentIndex(index)
+        page.iconChanged.connect(
+            lambda icon, browser=view: self.set_tab_icon(browser, icon)
+        )
         self.requested_urls[view] = url
         view.urlChanged.connect(
             lambda changed, browser=view: self.on_url_changed(browser, changed)
@@ -694,14 +965,51 @@ class BrowserWindow(QMainWindow):
         )
         view.loadProgress.connect(self.on_load_progress)
         view.loadFinished.connect(self.on_load_finished)
-        view.setUrl(QUrl(url))
+        if is_start_page:
+            self.render_start_page(view)
+        else:
+            view.setUrl(QUrl(url))
         return view
+
+    def set_tab_icon(self, view: QWebEngineView, icon) -> None:
+        index = self.tabs.indexOf(view)
+        if index >= 0:
+            self.tabs.setTabIcon(index, icon)
+
+    def render_start_page(self, view: QWebEngineView) -> None:
+        view.setHtml(
+            start_page_html(
+                self.load_entries("bookmarks"),
+                self.load_entries("history"),
+            ),
+            QUrl("about:blank"),
+        )
+
+    def refresh_start_pages(self) -> None:
+        for view in tuple(self.start_page_views):
+            if self.tabs.indexOf(view) >= 0:
+                self.render_start_page(view)
+
+    def show_start_page(self, view: QWebEngineView) -> None:
+        view.stop()
+        self.start_page_views.add(view)
+        self.requested_urls[view] = START_PAGE_URL
+        self.failed_urls.pop(view, None)
+        self.showing_error_pages.discard(view)
+        index = self.tabs.indexOf(view)
+        if index >= 0:
+            self.tabs.setTabText(index, "New tab")
+            self.tabs.setTabToolTip(index, "New tab")
+        if index == self.tabs.currentIndex():
+            self.address_bar.clear()
+            self.setWindowTitle("New tab - Py Browser")
+        self.render_start_page(view)
 
     def close_tab(self, index: int) -> None:
         if self.tabs.count() == 1:
             view = self.current_view()
             if view is not None:
-                view.setUrl(QUrl(HOME_URL))
+                self.navigate_to(START_PAGE_URL)
                 return
             widget = self.tabs.widget(index)
             if widget is self.history_tab:
@@ -709,13 +1017,14 @@ class BrowserWindow(QMainWindow):
             self.tabs.removeTab(index)
             if widget is not None:
                 widget.deleteLater()
-            self.add_tab(HOME_URL)
+            self.add_tab(START_PAGE_URL)
             return
         widget = self.tabs.widget(index)
         if isinstance(widget, QWebEngineView):
             self.requested_urls.pop(widget, None)
             self.failed_urls.pop(widget, None)
             self.showing_error_pages.discard(widget)
+            self.start_page_views.discard(widget)
         elif widget is self.history_tab:
             self.history_tab = None
         self.tabs.removeTab(index)
@@ -736,6 +1045,9 @@ class BrowserWindow(QMainWindow):
     def navigate_to(self, target: str) -> None:
         view = self.current_view()
         if view is not None:
+            if target == START_PAGE_URL:
+                self.show_start_page(view)
+                return
             self.requested_urls[view] = target
             self.failed_urls.pop(view, None)
             view.setUrl(QUrl(target))
@@ -744,6 +1056,13 @@ class BrowserWindow(QMainWindow):
 
     def on_url_changed(self, view: QWebEngineView, url: QUrl) -> None:
         index = self.tabs.indexOf(view)
+        if view in self.start_page_views:
+            if url.scheme() in {"http", "https"}:
+                self.start_page_views.discard(view)
+            else:
+                if index == self.tabs.currentIndex():
+                    self.address_bar.clear()
+                return
         if url.scheme() in {"http", "https"}:
             self.requested_urls[view] = url.toString()
             self.failed_urls.pop(view, None)
@@ -759,10 +1078,14 @@ class BrowserWindow(QMainWindow):
         index = self.tabs.indexOf(view)
         if index < 0:
             return
-        display_title = title.strip() or "New tab"
+        display_title = "New tab" if view in self.start_page_views else title.strip()
+        display_title = display_title or "New tab"
         self.tabs.setTabText(index, display_title[:28])
+        self.tabs.setTabToolTip(index, display_title)
         if index == self.tabs.currentIndex():
             self.setWindowTitle(f"{display_title} - Py Browser")
+        if view.url().scheme() in {"http", "https"}:
+            self.record_visit(view.url().toString(), title)
 
     def update_address_bar(self, _index: int) -> None:
         view = self.current_view()
@@ -771,11 +1094,12 @@ class BrowserWindow(QMainWindow):
                 self.address_bar.clear()
                 self.setWindowTitle("History - Py Browser")
             return
-        self.address_bar.setText(
-            self.failed_urls.get(view, view.url().toString())
-        )
-        self.setWindowTitle(f"{view.title().strip() or 'New tab'} - Py Browser")
-        title = view.title().strip() or "Py Browser"
+        if view in self.start_page_views:
+            self.address_bar.clear()
+            self.setWindowTitle("New tab - Py Browser")
+            return
+        self.address_bar.setText(self.failed_urls.get(view, view.url().toString()))
+        title = view.title().strip() or "New tab"
         self.setWindowTitle(f"{title} - Py Browser")
 
     def on_load_progress(self, progress: int) -> None:
@@ -790,6 +1114,8 @@ class BrowserWindow(QMainWindow):
         self.progress.hide()
         view = self.sender()
         if not isinstance(view, QWebEngineView):
+            return
+        if view in self.start_page_views:
             return
         if view in self.showing_error_pages:
             self.showing_error_pages.discard(view)
@@ -1246,6 +1572,9 @@ class BrowserWindow(QMainWindow):
             view = self.tabs.widget(index)
             if not isinstance(view, QWebEngineView):
                 continue
+            if view in self.start_page_views:
+                self.render_start_page(view)
+                continue
             failed_target = self.failed_urls.pop(view, None)
             if failed_target:
                 self.showing_error_pages.discard(view)
@@ -1289,6 +1618,8 @@ class BrowserWindow(QMainWindow):
             history.insert(0, {"title": title or url, "url": url})
         self.save_entries("history", history[:100])
         self.refresh_history_tab()
+        self.refresh_library()
+        self.refresh_start_pages()
 
     def add_bookmark(self) -> None:
         view = self.current_view()
@@ -1304,6 +1635,8 @@ class BrowserWindow(QMainWindow):
         bookmarks.insert(0, {"title": view.title() or url, "url": url})
         self.save_entries("bookmarks", bookmarks)
         self.refresh_bookmarks_toolbar()
+        self.refresh_library()
+        self.refresh_start_pages()
         self.statusBar().showMessage("Bookmark added.", 3000)
 
     def refresh_bookmarks_toolbar(self) -> None:
@@ -1343,6 +1676,8 @@ class BrowserWindow(QMainWindow):
             return
         self.save_entries("bookmarks", [])
         self.refresh_bookmarks_toolbar()
+        self.refresh_library()
+        self.refresh_start_pages()
 
     def open_history_tab(self) -> None:
         if self.history_tab is None or self.tabs.indexOf(self.history_tab) < 0:
@@ -1354,6 +1689,23 @@ class BrowserWindow(QMainWindow):
             index = self.tabs.indexOf(self.history_tab)
         self.refresh_history_tab()
         self.tabs.setCurrentIndex(index)
+
+    def toggle_library_sidebar(self) -> None:
+        if self.library_dock.isVisible():
+            self.library_dock.hide()
+        else:
+            self.refresh_library()
+            self.library_dock.show()
+
+    def on_library_visibility_changed(self, visible: bool) -> None:
+        if visible:
+            self.refresh_library()
+
+    def refresh_library(self) -> None:
+        self.library_sidebar.set_entries(
+            self.load_entries("bookmarks"),
+            self.load_entries("history"),
+        )
 
     def refresh_history_tab(self) -> None:
         if self.history_tab is not None:
@@ -1370,6 +1722,8 @@ class BrowserWindow(QMainWindow):
             return
         self.save_entries("history", [])
         self.refresh_history_tab()
+        self.refresh_library()
+        self.refresh_start_pages()
 
     def handle_download(self, download) -> None:
         downloads_dir = QStandardPaths.writableLocation(

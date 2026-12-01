@@ -1,8 +1,9 @@
 # Py Browser
 
 A lightweight desktop browser built with Python and Qt WebEngine. The interface
-includes tabs, search/address navigation, bookmarks, browsing history, downloads,
-and a proxy settings dialog.
+includes a custom start page, icon-led navigation, movable tabs, a bookmarks and
+history library, downloads, proxy settings, and optional browser-only WireGuard
+routing.
 
 ## Install
 
@@ -129,8 +130,9 @@ routing, include the appropriate default routes (for example,
 `0.0.0.0/0` and `::/0`). The existing QUIC/WebRTC safeguards still apply.
 
 Bookmarks, browsing history, and proxy settings are stored with Qt's per-user
-application settings. Use **History → Clear history** and **Bookmarks → Clear
-bookmarks** to remove those lists.
+application settings. Use the **History** tab's **Clear history** button and
+**Bookmarks → Clear bookmarks** to remove those lists. Use **View → Library**
+or the toolbar's **Library** button to show the bookmark/history sidebar.
 
 ## Tests
 
