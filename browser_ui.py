@@ -6,14 +6,17 @@ from PySide6.QtCore import QSettings, QStandardPaths, QUrl
 from PySide6.QtGui import QAction, QColor, QPalette
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMessageBox,
     QProgressBar,
+    QPushButton,
     QSizePolicy,
     QTabWidget,
     QToolBar,
@@ -23,7 +26,8 @@ from PySide6.QtWidgets import (
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
-from proxy import validate_proxy_url
+from proxy import build_proxy_host_resolver_rule, validate_proxy_url
+from proxy_list import ProxyProfile, load_proxy_list
 
 RESTART_EXIT_CODE = 23
 HOME_URL = "https://duckduckgo.com"
@@ -99,10 +103,20 @@ def connection_error_html(
 
 
 class ProxySettingsDialog(QDialog):
-    def __init__(self, proxy_url: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        proxy_url: str,
+        proxy_ip: str,
+        proxy_list_path: str = "",
+        proxy_list_index: int = -1,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Proxy settings")
         self.setMinimumWidth(440)
+        self.proxy_profiles: list[ProxyProfile] = []
+        self.loaded_proxy_file_path = ""
+        self.proxy_file_reloaded = False
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Browser proxy URL"))
@@ -111,11 +125,46 @@ class ProxySettingsDialog(QDialog):
             "Leave blank for direct, or enter socks5://127.0.0.1:9050"
         )
         layout.addWidget(self.proxy_input)
+        layout.addWidget(QLabel("HTTPS proxy IPv4 override (optional)"))
+        self.proxy_ip_input = QLineEdit(proxy_ip, self)
+        self.proxy_ip_input.setPlaceholderText("Example: 203.0.113.10")
+        layout.addWidget(self.proxy_ip_input)
+
+        layout.addWidget(QLabel("Proxy list file (one URL per line)"))
+        file_row = QHBoxLayout()
+        self.proxy_file_input = QLineEdit(proxy_list_path, self)
+        self.proxy_file_input.setPlaceholderText("Select a .txt proxy list")
+        file_row.addWidget(self.proxy_file_input)
+        browse_button = QPushButton("Browse…", self)
+        browse_button.clicked.connect(self.browse_proxy_file)
+        file_row.addWidget(browse_button)
+        load_button = QPushButton("Load", self)
+        load_button.clicked.connect(
+            lambda checked=False: self.load_proxy_file(user_initiated=True)
+        )
+        file_row.addWidget(load_button)
+        layout.addLayout(file_row)
+
+        self.profile_combo = QComboBox(self)
+        self.profile_combo.addItem("Use manual proxy URL", None)
+        self.profile_combo.currentIndexChanged.connect(
+            self.on_profile_selection_changed
+        )
+        layout.addWidget(self.profile_combo)
+        if proxy_list_path:
+            self.load_proxy_file(proxy_list_index)
+
         layout.addWidget(
             QLabel(
                 "Use a proxy service that is already running. Changing this "
-                "setting restarts the browser. HTTPS proxy certificates must "
-                "match the hostname in this URL. This does not create a VPN tunnel."
+                "setting restarts the browser. An IP override maps the URL's "
+                "hostname to this address in the browser only; TLS still "
+                "validates the hostname. Use only a mapping confirmed by your "
+                "provider. Proxy-list credentials are read from the file and "
+                "kept in memory; the file itself contains plaintext passwords. "
+                "SOCKS5 authentication is unencrypted between the browser and "
+                "the upstream SOCKS5 proxy. "
+                "This does not create a VPN tunnel."
             )
         )
 
@@ -128,24 +177,124 @@ class ProxySettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def browse_proxy_file(self) -> None:
+        path, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            "Open proxy list",
+            self.proxy_file_input.text() or os.path.abspath("proxy.txt"),
+            "Proxy lists (*.txt *.lst *.conf);;All files (*)",
+        )
+        if not path:
+            return
+        self.proxy_file_input.setText(path)
+        self.load_proxy_file(user_initiated=True)
+
+    def load_proxy_file(
+        self,
+        selected_index: int | None = None,
+        user_initiated: bool = False,
+    ) -> None:
+        path = self.proxy_file_input.text().strip()
+        try:
+            profiles = load_proxy_list(path)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Could not load proxy list", str(exc))
+            return
+
+        self.proxy_profiles = profiles
+        self.loaded_proxy_file_path = path
+        self.proxy_file_reloaded = self.proxy_file_reloaded or user_initiated
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        self.profile_combo.addItem("Use manual proxy URL", None)
+        for index, profile in enumerate(profiles):
+            self.profile_combo.addItem(profile.label, index)
+        if selected_index is not None and 0 <= selected_index < len(profiles):
+            self.profile_combo.setCurrentIndex(selected_index + 1)
+        elif user_initiated:
+            self.profile_combo.setCurrentIndex(1)
+        else:
+            self.profile_combo.setCurrentIndex(0)
+        self.profile_combo.blockSignals(False)
+        self.on_profile_selection_changed(self.profile_combo.currentIndex())
+
+    def on_profile_selection_changed(self, _index: int) -> None:
+        selected_index = self.selected_profile_index()
+        uses_file_profile = selected_index is not None
+        self.proxy_input.setEnabled(not uses_file_profile)
+        if selected_index is not None and selected_index < len(self.proxy_profiles):
+            profile = self.proxy_profiles[selected_index]
+            if self.proxy_input.text().strip() != profile.proxy_url:
+                self.proxy_ip_input.clear()
+                self.proxy_input.setText(profile.proxy_url)
+
+    def selected_profile_index(self) -> int | None:
+        index = self.profile_combo.currentData()
+        return index if isinstance(index, int) else None
+
+    def proxy_list_path(self) -> str:
+        if self.selected_profile_index() is None:
+            return ""
+        return self.proxy_file_input.text().strip()
+
     def proxy_url(self) -> str:
+        profile_index = self.selected_profile_index()
+        if profile_index is not None:
+            if self.loaded_proxy_file_path != self.proxy_file_input.text().strip():
+                raise ValueError("Load the changed proxy-list file before saving.")
+            if profile_index >= len(self.proxy_profiles):
+                raise ValueError("The selected proxy profile is no longer available.")
+            return self.proxy_profiles[profile_index].proxy_url
         return self.proxy_input.text().strip()
 
+    def proxy_ip(self) -> str:
+        return self.proxy_ip_input.text().strip()
 
 class BrowserPage(QWebEnginePage):
-    def __init__(self, profile, parent, create_tab) -> None:
+    def __init__(
+        self,
+        profile,
+        parent,
+        create_tab,
+        proxy_username: str | None = None,
+        proxy_password: str | None = None,
+    ) -> None:
         super().__init__(profile, parent)
         self.create_tab = create_tab
+        self.proxy_username = proxy_username
+        self.proxy_password = proxy_password
+        self.proxyAuthenticationRequired.connect(
+            self.provide_proxy_credentials
+        )
 
     def createWindow(self, _window_type):
         view = self.create_tab("about:blank")
         return view.page()
 
+    def provide_proxy_credentials(self, _url, authenticator, _proxy_host) -> None:
+        if self.proxy_username is None or self.proxy_password is None:
+            return
+        authenticator.setUser(self.proxy_username)
+        authenticator.setPassword(self.proxy_password)
+
 
 class BrowserWindow(QMainWindow):
-    def __init__(self, proxy_url: str) -> None:
+    def __init__(
+        self,
+        proxy_url: str,
+        proxy_ip: str = "",
+        proxy_username: str | None = None,
+        proxy_password: str | None = None,
+        proxy_list_path: str = "",
+        proxy_list_index: int = -1,
+    ) -> None:
         super().__init__()
         self.proxy_url = proxy_url
+        self.proxy_ip = proxy_ip
+        self.proxy_username = proxy_username
+        self.proxy_password = proxy_password
+        self.proxy_list_path = proxy_list_path
+        self.proxy_list_index = proxy_list_index
         self.settings = QSettings("PyBrowser", "PyBrowser")
 
         self.setWindowTitle("Py Browser")
@@ -276,6 +425,8 @@ class BrowserWindow(QMainWindow):
             self.profile,
             view,
             lambda: self.add_tab("about:blank"),
+            self.proxy_username,
+            self.proxy_password,
         )
         view.setPage(page)
         index = self.tabs.addTab(view, "New tab")
@@ -394,19 +545,43 @@ class BrowserWindow(QMainWindow):
         return f"Proxy: {self.proxy_url or 'Direct'}"
 
     def show_proxy_settings(self) -> None:
-        dialog = ProxySettingsDialog(self.proxy_url, self)
+        dialog = ProxySettingsDialog(
+            self.proxy_url,
+            self.proxy_ip,
+            self.proxy_list_path,
+            self.proxy_list_index,
+            self,
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
 
-        new_proxy = dialog.proxy_url()
+        try:
+            new_proxy = dialog.proxy_url()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid proxy list", str(exc))
+            return
+        new_proxy_ip = dialog.proxy_ip()
+        new_proxy_list_path = dialog.proxy_list_path()
+        new_proxy_list_index = dialog.selected_profile_index()
         if new_proxy:
             try:
                 validate_proxy_url(new_proxy)
             except ValueError as exc:
                 QMessageBox.warning(self, "Invalid proxy", str(exc))
                 return
+        try:
+            build_proxy_host_resolver_rule(new_proxy, new_proxy_ip)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid proxy IP override", str(exc))
+            return
 
-        if new_proxy == self.proxy_url:
+        if (
+            new_proxy == self.proxy_url
+            and new_proxy_ip == self.proxy_ip
+            and new_proxy_list_path == self.proxy_list_path
+            and new_proxy_list_index == self.proxy_list_index
+            and not dialog.proxy_file_reloaded
+        ):
             return
         answer = QMessageBox.question(
             self,
@@ -418,6 +593,12 @@ class BrowserWindow(QMainWindow):
             return
 
         self.settings.setValue("proxy_url", new_proxy)
+        self.settings.setValue("proxy_ip", new_proxy_ip)
+        self.settings.setValue("proxy_list_path", new_proxy_list_path)
+        self.settings.setValue(
+            "proxy_list_index",
+            -1 if new_proxy_list_index is None else new_proxy_list_index,
+        )
         QApplication.exit(RESTART_EXIT_CODE)
 
     def load_entries(self, name: str) -> list[dict[str, str]]:
@@ -564,7 +745,14 @@ class BrowserWindow(QMainWindow):
             )
 
 
-def run_browser(proxy_url: str) -> int:
+def run_browser(
+    proxy_url: str,
+    proxy_ip: str = "",
+    proxy_username: str | None = None,
+    proxy_password: str | None = None,
+    proxy_list_path: str = "",
+    proxy_list_index: int = -1,
+) -> int:
     app = QApplication([])
     app.setApplicationName("Py Browser")
     app.setOrganizationName("PyBrowser")
@@ -580,6 +768,13 @@ def run_browser(proxy_url: str) -> int:
     palette.setColor(QPalette.ColorRole.Highlight, QColor("#2563eb"))
     palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
     app.setPalette(palette)
-    window = BrowserWindow(proxy_url)
+    window = BrowserWindow(
+        proxy_url,
+        proxy_ip,
+        proxy_username,
+        proxy_password,
+        proxy_list_path,
+        proxy_list_index,
+    )
     window.show()
     return app.exec()

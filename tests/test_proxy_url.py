@@ -1,6 +1,6 @@
 import unittest
 
-from proxy import validate_proxy_url
+from proxy import build_proxy_host_resolver_rule, validate_proxy_url
 
 
 class ValidateProxyUrlTests(unittest.TestCase):
@@ -29,6 +29,23 @@ class ValidateProxyUrlTests(unittest.TestCase):
         for value in ("http://proxy.example:8080/path", " http://proxy.example:8080"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_proxy_url(value)
+
+    def test_builds_browser_only_mapping_for_https_proxy(self) -> None:
+        self.assertEqual(
+            build_proxy_host_resolver_rule(
+                "https://proxy.example:9002",
+                "138.199.35.214",
+            ),
+            '--host-resolver-rules="MAP proxy.example 138.199.35.214"',
+        )
+
+    def test_rejects_override_without_https_hostname(self) -> None:
+        for proxy_url in (
+            "http://proxy.example:8080",
+            "https://138.199.35.214:9002",
+        ):
+            with self.subTest(proxy_url=proxy_url), self.assertRaises(ValueError):
+                build_proxy_host_resolver_rule(proxy_url, "138.199.35.214")
 
 
 if __name__ == "__main__":
