@@ -30,6 +30,17 @@ class TargetForInputTests(unittest.TestCase):
         self.assertIn("hostname covered by its certificate", page)
         self.assertIn("don&#x27;t disable certificate checks", page)
 
+    def test_waiting_proxy_error_does_not_claim_a_tls_failure(self) -> None:
+        page = connection_error_html(
+            "https://example.com",
+            True,
+            https_proxy=True,
+            proxy_waiting=True,
+        )
+        self.assertIn("waiting for a working proxy", page)
+        self.assertIn("will not connect directly", page)
+        self.assertNotIn("certificate was rejected", page)
+
 
 if __name__ == "__main__":
     unittest.main()

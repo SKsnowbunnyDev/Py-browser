@@ -46,6 +46,25 @@ class ParseProxyListTests(unittest.TestCase):
         self.assertEqual(len(profiles), 1)
         self.assertEqual(profiles[0].line_number, 4)
 
+    def test_reads_host_port_username_password_format_as_http(self) -> None:
+        profiles = parse_proxy_list(
+            "45.38.107.97:6014:proxy-user:pass:with-colon"
+        )
+
+        self.assertEqual(profiles[0].proxy_url, "http://45.38.107.97:6014")
+        self.assertEqual(profiles[0].username, "proxy-user")
+        self.assertEqual(profiles[0].password, "pass:with-colon")
+        self.assertNotIn("proxy-user", profiles[0].label)
+
+    def test_supports_scheme_prefixed_legacy_credential_format(self) -> None:
+        profiles = parse_proxy_list(
+            "socks5://proxy.example:1080:proxy-user:proxy-pass"
+        )
+
+        self.assertEqual(profiles[0].proxy_url, "socks5://proxy.example:1080")
+        self.assertEqual(profiles[0].username, "proxy-user")
+        self.assertEqual(profiles[0].password, "proxy-pass")
+
 
 if __name__ == "__main__":
     unittest.main()

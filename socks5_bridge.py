@@ -30,24 +30,24 @@ def _send_socks_failure(connection: socket.socket, code: int = 1) -> None:
 class _Socks5Handler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
         client = self.request
-        client.settimeout(15)
         upstream = None
         try:
+            if not isinstance(self.server, _ThreadedSocksServer):
+                raise RuntimeError("Unexpected SOCKS5 bridge server type.")
+            client.settimeout(self.server.timeout_seconds)
             destination = self._read_client_request(client)
             if destination is None:
                 return
 
-            if not isinstance(self.server, _ThreadedSocksServer):
-                raise RuntimeError("Unexpected SOCKS5 bridge server type.")
             profile = self.server.profile
             proxy = urlsplit(profile.proxy_url)
             if proxy.hostname is None or proxy.port is None:
                 raise ValueError("The upstream SOCKS5 proxy URL is incomplete.")
             upstream = socket.create_connection(
                 (proxy.hostname, proxy.port),
-                timeout=15,
+                timeout=self.server.timeout_seconds,
             )
-            upstream.settimeout(15)
+            upstream.settimeout(self.server.timeout_seconds)
 
             if not self._authenticate_upstream(upstream, profile):
                 _send_socks_failure(client, 2)
@@ -61,7 +61,11 @@ class _Socks5Handler(socketserver.BaseRequestHandler):
             upstream.settimeout(None)
             self._relay(client, upstream)
         except (EOFError, OSError, UnicodeError, ValueError) as exc:
-            LOGGER.warning("SOCKS5 credential relay failed: %s", exc)
+            if (
+                isinstance(self.server, _ThreadedSocksServer)
+                and self.server.log_failures
+            ):
+                LOGGER.warning("SOCKS5 credential relay failed: %s", exc)
             _send_socks_failure(client)
         finally:
             if upstream is not None:
@@ -189,8 +193,15 @@ class _ThreadedSocksServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
     block_on_close = False
 
-    def __init__(self, profile: ProxyProfile) -> None:
+    def __init__(
+        self,
+        profile: ProxyProfile,
+        timeout_seconds: float,
+        log_failures: bool,
+    ) -> None:
         self.profile = profile
+        self.timeout_seconds = timeout_seconds
+        self.log_failures = log_failures
         proxy = urlsplit(profile.proxy_url)
         if proxy.hostname is None or proxy.port is None:
             raise ValueError("The upstream SOCKS5 proxy URL is incomplete.")
@@ -198,7 +209,12 @@ class _ThreadedSocksServer(socketserver.ThreadingTCPServer):
 
 
 class Socks5AuthBridge:
-    def __init__(self, profile: ProxyProfile) -> None:
+    def __init__(
+        self,
+        profile: ProxyProfile,
+        timeout_seconds: float = 15,
+        log_failures: bool = True,
+    ) -> None:
         if not profile.proxy_url.startswith("socks5://"):
             raise ValueError("The SOCKS5 authentication bridge requires a SOCKS5 proxy.")
         if profile.username is None or profile.password is None:
@@ -207,10 +223,17 @@ class Socks5AuthBridge:
             raise ValueError("SOCKS5 username length is outside protocol limits.")
         if not 1 <= len(profile.password.encode("utf-8")) <= 255:
             raise ValueError("SOCKS5 password length is outside protocol limits.")
+        if timeout_seconds <= 0:
+            raise ValueError("SOCKS5 bridge timeout must be greater than zero.")
         self.profile = profile
-        self.server = _ThreadedSocksServer(profile)
+        self.server = _ThreadedSocksServer(
+            profile,
+            timeout_seconds,
+            log_failures,
+        )
         self.thread = threading.Thread(
             target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.1},
             name="Py Browser SOCKS5 bridge",
             daemon=True,
         )

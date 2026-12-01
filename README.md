@@ -18,25 +18,36 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
-The browser starts in direct mode. To use a proxy, enter an HTTP, HTTPS, or
-SOCKS5 URL in **Proxy**, or start with one:
+The browser starts in direct mode unless a proxy is saved. On a first run, it
+automatically uses `proxy.txt` if that file is beside `main.py`. To use a
+proxy, enter an HTTP, HTTPS, or SOCKS5 URL in **Proxy**, or start with one:
 
 ```powershell
 python main.py --proxy socks5://127.0.0.1:9050
 python main.py --proxy http://127.0.0.1:8080
 ```
 
-The proxy setting is saved in the current Windows user profile. Changing it
-from the browser restarts the app to apply the new connection setting. Do not
-put credentials in the `--proxy` argument; use the proxy list file for
-authenticated proxies.
+The proxy setting is saved in the current Windows user profile. The browser
+keeps a local proxy router running on `127.0.0.1`; changing the upstream proxy
+updates that router without restarting the app. Open tabs reload so new
+connections use the selected proxy. Do not put credentials in the `--proxy`
+argument; use the proxy list file for authenticated proxies.
+
+When a proxy list is selected, the browser checks entries in order by making a
+small HTTPS `HEAD` request to `https://example.com` and uses the first route
+that connects. If none work, it alerts you, keeps the browser open without
+falling back to direct mode, and watches the selected file for changes before
+retrying. Each check sends a request through that candidate proxy; it does not
+guarantee that every website will be reachable through the selected proxy.
 
 ## Import a proxy list
 
-Open **Proxy**, choose a text file containing one proxy URL per line, click
-**Load**, select a profile, and save. Blank lines and lines beginning with `#`
-are ignored. Supported schemes are `http://`, `https://`, and `socks5://`.
-Credentials are optional and should be percent-encoded in the URL:
+Open **Proxy**, choose a text file containing one proxy per line, click **Load**,
+select a profile, and save. Blank lines and lines beginning with `#` are
+ignored. URL lines support `http://`, `https://`, and `socks5://`. The
+`host:port:username:password` format is also accepted and defaults to HTTP;
+prefix it with `https://` or `socks5://` for those proxy types. Credentials in
+URL lines should be percent-encoded:
 
 ```text
 # HTTP proxy with credentials
@@ -47,11 +58,17 @@ https://user:password@secure-proxy.example:8443
 
 # SOCKS5 proxy with credentials
 socks5://user:password@socks.example:1080
+
+# host:port:user:password, assumed to be HTTP
+45.38.107.97:6014:my-user:my-password
+
+# explicitly use SOCKS5 with colon-separated credentials
+socks5://socks.example:1080:my-user:my-password
 ```
 
-You can also load `proxy.txt` from the current folder when starting the app.
-It selects the first valid line by default; `--proxy-index` uses a zero-based
-entry number:
+You can load `proxy.txt` from the current folder explicitly, or it is detected
+beside `main.py` on a first run. `--proxy-index` sets the zero-based starting
+entry for the ordered health check, which wraps to the top of the list:
 
 ```powershell
 python main.py --proxy-list .\proxy.txt
@@ -63,15 +80,16 @@ are saved in your user settings, so later runs of `python main.py` reuse them.
 The root `proxy.txt` is ignored by Git to help prevent accidental credential
 commits.
 
-HTTP and HTTPS proxy credentials are supplied to Qt WebEngine when requested.
-Chromium does not support authentication on SOCKS5 proxies, so authenticated
-SOCKS5 profiles use a temporary bridge bound only to `127.0.0.1`; credentials
-are sent only to the configured upstream proxy. The bridge supports TCP
-connections, not UDP. SOCKS5 username/password authentication is not encrypted
-on the connection to the upstream SOCKS5 proxy; use it only over a trusted
-network or a separately encrypted tunnel. The browser stores the selected file
-path and profile index, not its username or password. The file itself contains
-plaintext credentials—keep it private and do not commit it.
+The local router binds only to `127.0.0.1` and forwards browser HTTP and HTTPS
+connections to the selected upstream. HTTP/HTTPS proxy credentials use Basic
+authentication. On plain HTTP proxies, credentials are not encrypted between
+the browser and the proxy; use an HTTPS proxy when the provider supports it.
+Authenticated SOCKS5 profiles use a temporary bridge bound only to
+`127.0.0.1`; SOCKS5 username/password authentication is not encrypted between
+the bridge and the upstream proxy. The bridge and router support TCP, not UDP.
+The browser stores the selected file path and profile index, not its username
+or password. The file itself contains plaintext credentials—keep it private
+and do not commit it.
 
 For an HTTPS proxy whose certificate hostname resolves to the wrong server IP,
 you can supply a browser-only IPv4 override:
@@ -80,9 +98,10 @@ you can supply a browser-only IPv4 override:
 python main.py --proxy https://proxy.example:9002 --proxy-ip 203.0.113.10
 ```
 
-The browser connects to the supplied IP but continues validating TLS against
+The router connects to the supplied IP but continues validating TLS against
 the hostname in the proxy URL. Use this only when the proxy provider confirms
-the hostname/IP pair. It does not modify Windows DNS or routing.
+the hostname/IP pair. It does not modify Windows DNS or routing, and
+certificate checks are not disabled.
 
 ## VPN limitations
 

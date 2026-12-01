@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from proxy import validate_proxy_url
 
@@ -32,12 +32,37 @@ def _decode_credential(value: str, line_number: int) -> str:
     return decoded
 
 
-def parse_proxy_list(contents: str) -> list[ProxyProfile]:
+def _legacy_proxy_url(value: str, scheme: str) -> str | None:
+    parts = value.split(":", 3)
+    if len(parts) != 4 or not parts[1].isdigit():
+        return None
+    host, port, username, password = parts
+    return (
+        f"{scheme}://{quote(username, safe='')}:{quote(password, safe='')}"
+        f"@{host}:{port}"
+    )
+
+
+def parse_proxy_list(contents: str, default_scheme: str = "http") -> list[ProxyProfile]:
+    if default_scheme.lower() not in {"http", "https", "socks5"}:
+        raise ValueError("Default proxy scheme must be http, https, or socks5.")
+
     profiles = []
     for line_number, raw_line in enumerate(contents.splitlines(), start=1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
+
+        if "://" in line:
+            explicit_scheme, remainder = line.split("://", 1)
+            if explicit_scheme.lower() in {"http", "https", "socks5"} and "@" not in remainder:
+                legacy_url = _legacy_proxy_url(remainder, explicit_scheme.lower())
+                if legacy_url is not None:
+                    line = legacy_url
+        else:
+            legacy_url = _legacy_proxy_url(line, default_scheme.lower())
+            if legacy_url is not None:
+                line = legacy_url
 
         try:
             parsed = urlsplit(line)

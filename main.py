@@ -1,11 +1,10 @@
 import argparse
 import os
-import subprocess
-import sys
+from urllib.parse import urlsplit
 
-from proxy import build_proxy_host_resolver_rule, validate_proxy_url
+from proxy import validate_proxy_url
 from proxy_list import ProxyProfile, load_proxy_list
-from socks5_bridge import Socks5AuthBridge
+from proxy_router import ProxyRouter
 
 
 def main() -> int:
@@ -33,7 +32,7 @@ def main() -> int:
     parser.add_argument(
         "--proxy-ip",
         default=None,
-        help="IPv4 address override for an HTTPS proxy hostname (browser only)",
+        help="IPv4 address override for an HTTPS proxy hostname",
     )
     args = parser.parse_args()
 
@@ -48,6 +47,19 @@ def main() -> int:
 
     if args.proxy_index is not None and args.proxy_list is None:
         parser.error("--proxy-index requires --proxy-list.")
+    if (
+        args.proxy is None
+        and args.proxy_list is None
+        and not proxy_list_path
+        and not settings.contains("proxy_url")
+    ):
+        local_proxy_list = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "proxy.txt",
+        )
+        if os.path.isfile(local_proxy_list):
+            proxy_list_path = local_proxy_list
+            proxy_list_index = 0
 
     proxy_profile: ProxyProfile | None = None
     if args.proxy_list is not None:
@@ -71,7 +83,7 @@ def main() -> int:
         except ValueError as exc:
             parser.error(str(exc))
         if not 0 <= proxy_list_index < len(proxy_profiles):
-            parser.error("saved proxy list selection is outside the file.")
+            proxy_list_index = 0
         proxy_profile = proxy_profiles[proxy_list_index]
         proxy_url = proxy_profile.proxy_url
     else:
@@ -84,7 +96,12 @@ def main() -> int:
             if args.proxy is not None or args.proxy_list is not None
             else str(settings.value("proxy_ip", ""))
         )
-    if proxy_profile is not None and not proxy_url.startswith("https://"):
+    if (
+        proxy_profile is not None
+        and urlsplit(proxy_url).scheme.lower() != "https"
+    ):
+        if args.proxy_ip:
+            parser.error("--proxy-ip is only valid for an HTTPS proxy.")
         proxy_ip = ""
 
     if proxy_url:
@@ -92,102 +109,55 @@ def main() -> int:
             validate_proxy_url(proxy_url)
         except ValueError as exc:
             parser.error(f"saved proxy setting is invalid: {exc}")
+        if proxy_profile is None:
+            proxy_profile = ProxyProfile(proxy_url, None, None, 0)
+
     try:
-        proxy_rule = build_proxy_host_resolver_rule(proxy_url, proxy_ip)
-    except ValueError as exc:
-        parser.error(f"invalid proxy IP override: {exc}")
+        router = (
+            ProxyRouter(blocked=True)
+            if proxy_list_path
+            else ProxyRouter(proxy_profile, proxy_ip)
+        )
+    except (OSError, ValueError) as exc:
+        parser.error(f"invalid proxy configuration: {exc}")
 
-    if args.proxy_list is not None:
-        settings.setValue("proxy_list_path", proxy_list_path)
-        settings.setValue("proxy_list_index", proxy_list_index)
-        settings.setValue("proxy_url", proxy_url)
-        if args.proxy_ip is None:
-            settings.setValue("proxy_ip", "")
-    elif args.proxy is not None:
-        settings.setValue("proxy_url", proxy_url)
-        settings.setValue("proxy_list_path", "")
-        settings.setValue("proxy_list_index", -1)
-        if args.proxy_ip is None:
-            settings.setValue("proxy_ip", "")
-    if args.proxy_ip is not None:
-        settings.setValue("proxy_ip", proxy_ip)
+    try:
+        if args.proxy_list is not None:
+            settings.setValue("proxy_list_path", proxy_list_path)
+            settings.setValue("proxy_list_index", proxy_list_index)
+            settings.setValue("proxy_url", proxy_url)
+            if args.proxy_ip is None:
+                settings.setValue("proxy_ip", "")
+        elif args.proxy is not None:
+            settings.setValue("proxy_url", proxy_url)
+            settings.setValue("proxy_list_path", "")
+            settings.setValue("proxy_list_index", -1)
+            if args.proxy_ip is None:
+                settings.setValue("proxy_ip", "")
+        if args.proxy_ip is not None:
+            settings.setValue("proxy_ip", proxy_ip)
 
-    proxy_username = proxy_profile.username if proxy_profile is not None else None
-    proxy_password = proxy_profile.password if proxy_profile is not None else None
-    bridge = None
-    engine_proxy_url = proxy_url
-    if (
-        proxy_profile is not None
-        and proxy_url.startswith("socks5://")
-        and proxy_username is not None
-    ):
-        try:
-            bridge = Socks5AuthBridge(proxy_profile)
-        except ValueError as exc:
-            parser.error(f"invalid SOCKS5 credentials: {exc}")
-        engine_proxy_url = bridge.local_proxy_url
-
-    browser_flags = []
-    if engine_proxy_url:
-        browser_flags.append(f"--proxy-server={engine_proxy_url}")
-    else:
-        browser_flags.append("--no-proxy-server")
-    if proxy_rule and bridge is None:
-        browser_flags.append(proxy_rule)
-    browser_flags.extend(
-        [
+        browser_flags = [
+            f"--proxy-server={router.local_proxy_url}",
             "--disable-quic",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         ]
-    )
-    existing_flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").strip()
-    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (
-        f"{existing_flags} {' '.join(browser_flags)}".strip()
-    )
+        existing_flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").strip()
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (
+            f"{existing_flags} {' '.join(browser_flags)}".strip()
+        )
 
-    from browser_ui import RESTART_EXIT_CODE, run_browser
+        from browser_ui import run_browser
 
-    try:
-        result = run_browser(
+        return run_browser(
+            router,
             proxy_url,
             proxy_ip,
-            proxy_username,
-            proxy_password,
             proxy_list_path,
             proxy_list_index,
         )
     finally:
-        if bridge is not None:
-            bridge.close()
-
-    if result == RESTART_EXIT_CODE:
-        child_args = [os.path.abspath(sys.argv[0])]
-        skip_next = False
-        for argument in sys.argv[1:]:
-            if skip_next:
-                skip_next = False
-                continue
-            if argument in {
-                "--proxy",
-                "--proxy-ip",
-                "--proxy-list",
-                "--proxy-file",
-                "--proxy-index",
-            }:
-                skip_next = True
-            elif not argument.startswith(
-                (
-                    "--proxy=",
-                    "--proxy-ip=",
-                    "--proxy-list=",
-                    "--proxy-file=",
-                    "--proxy-index=",
-                )
-            ):
-                child_args.append(argument)
-        subprocess.Popen([sys.executable, *child_args], cwd=os.getcwd())
-        return 0
-    return result
+        router.close()
 
 
 if __name__ == "__main__":

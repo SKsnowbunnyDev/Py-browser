@@ -27,7 +27,7 @@ def validate_proxy_url(value: str) -> str:
     return value
 
 
-def build_proxy_host_resolver_rule(proxy_url: str, host_ip: str) -> str:
+def validate_proxy_ip_override(proxy_url: str, host_ip: str) -> str:
     if not host_ip:
         return ""
     validate_proxy_url(proxy_url)
@@ -60,4 +60,4 @@ def build_proxy_host_resolver_rule(proxy_url: str, host_ip: str) -> str:
     except ipaddress.AddressValueError as exc:
         raise ValueError("Proxy IP override must be a valid IPv4 address.") from exc
 
-    return f'--host-resolver-rules="MAP {hostname} {address}"'
+    return address
