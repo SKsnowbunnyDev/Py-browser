@@ -3,16 +3,18 @@ import html
 import os
 import queue
 import threading
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from PySide6.QtCore import QSettings, QStandardPaths, QTimer, QUrl
+from PySide6.QtCore import QSettings, QStandardPaths, QTimer, QUrl, Qt
 from PySide6.QtGui import QAction, QColor, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDockWidget,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -20,6 +22,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QProgressBar,
+    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QTabWidget,
@@ -366,6 +369,17 @@ class BrowserWindow(QMainWindow):
         self._add_action(toolbar, "Bookmark", self.add_bookmark)
         self._add_action(toolbar, "Proxy", self.show_proxy_settings)
 
+        self.proxy_log = QPlainTextEdit(self)
+        self.proxy_log.setReadOnly(True)
+        self.proxy_log.setMaximumBlockCount(1000)
+        self.proxy_log_dock = QDockWidget("Proxy log", self)
+        self.proxy_log_dock.setObjectName("proxyLogDock")
+        self.proxy_log_dock.setWidget(self.proxy_log)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.proxy_log_dock)
+        self.proxy_log_dock.hide()
+        view_menu = self.menuBar().addMenu("View")
+        view_menu.addAction(self.proxy_log_dock.toggleViewAction())
+
         self.bookmarks_toolbar = QToolBar("Bookmarks", self)
         self.bookmarks_toolbar.setMovable(False)
         self.addToolBar(self.bookmarks_toolbar)
@@ -414,6 +428,10 @@ class BrowserWindow(QMainWindow):
         self.refresh_bookmarks_toolbar()
         if self.proxy_list_path:
             self.start_proxy_scan()
+        else:
+            self.append_proxy_log(
+                f"Proxy routing is set to {self.proxy_url or 'direct connection'}."
+            )
 
     def closeEvent(self, event) -> None:
         self._stop_proxy_scan()
@@ -573,6 +591,10 @@ class BrowserWindow(QMainWindow):
     def proxy_status_text(self) -> str:
         return f"Proxy: {self.proxy_url or 'Direct'}"
 
+    def append_proxy_log(self, message: str) -> None:
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        self.proxy_log.appendPlainText(f"[{timestamp}] {message}")
+
     def proxy_file_fingerprint(self) -> bytes | None:
         if not self.proxy_list_path:
             return None
@@ -592,12 +614,16 @@ class BrowserWindow(QMainWindow):
             try:
                 profiles = load_proxy_list(self.proxy_list_path)
             except ValueError as exc:
+                self.append_proxy_log(f"Could not read proxy list: {exc}")
                 self._stop_proxy_scan()
                 self.status_label.setText("Waiting for a valid proxy list")
                 QMessageBox.warning(self, "Could not read proxy list", str(exc))
                 return
 
         if self.proxy_scan_in_progress:
+            self.append_proxy_log(
+                "Proxy list changed during a scan; queued an updated scan."
+            )
             self.proxy_scan_pending_profiles = profiles
             self.proxy_scan_cancel.set()
             self.status_label.setText("Proxy list changed; checking the current proxy")
@@ -610,6 +636,10 @@ class BrowserWindow(QMainWindow):
         self.proxy_scan_cancel = threading.Event()
         self.proxy_scan_in_progress = True
         self.proxy_scan_profiles = list(profiles)
+        self.append_proxy_log(
+            f"Checking {len(profiles)} proxies from "
+            f"{os.path.basename(self.proxy_list_path) or 'proxy list'}."
+        )
         self.proxy_scan_ip_overrides = [
             self.proxy_ip
             if index == self.proxy_list_index
@@ -656,6 +686,13 @@ class BrowserWindow(QMainWindow):
             cancel,
             lambda count: results.put((generation, "progress", count)),
             start_index=start_index,
+            on_check=lambda index, working: results.put(
+                (
+                    generation,
+                    "proxy-ok" if working else "proxy-failed",
+                    index,
+                )
+            ),
         )
         results.put((generation, state, index))
 
@@ -666,6 +703,14 @@ class BrowserWindow(QMainWindow):
             except queue.Empty:
                 return
             if generation != self.proxy_scan_generation:
+                continue
+            if state in {"proxy-ok", "proxy-failed"} and value is not None:
+                if 0 <= value < len(self.proxy_scan_profiles):
+                    profile = self.proxy_scan_profiles[value]
+                    outcome = "passed" if state == "proxy-ok" else "failed"
+                    self.append_proxy_log(
+                        f"Proxy {profile.label}: {outcome} HTTPS health check."
+                    )
                 continue
             if state == "progress":
                 self.status_label.setText(
@@ -680,10 +725,12 @@ class BrowserWindow(QMainWindow):
                 self._launch_proxy_scan(pending_profiles)
                 continue
             if state == "cancelled":
+                self.append_proxy_log("Proxy scan cancelled.")
                 continue
             if state == "found" and value is not None:
                 self.apply_working_proxy(value)
             elif state == "none":
+                self.append_proxy_log("No working proxy found in this scan.")
                 self.status_label.setText(
                     "No working proxy — waiting for proxy list changes"
                 )
@@ -703,9 +750,11 @@ class BrowserWindow(QMainWindow):
     def apply_working_proxy(self, index: int) -> None:
         profile = self.proxy_scan_profiles[index]
         proxy_ip = self.proxy_scan_ip_overrides[index]
+        self.append_proxy_log(f"Using proxy {profile.label}.")
         try:
             self.proxy_router.set_proxy(profile, proxy_ip)
         except (OSError, ValueError) as exc:
+            self.append_proxy_log(f"Could not apply proxy {profile.label}: {exc}")
             self.status_label.setText("Could not apply the working proxy")
             QMessageBox.warning(self, "Could not apply proxy", str(exc))
             return
@@ -729,9 +778,11 @@ class BrowserWindow(QMainWindow):
         if fingerprint == self.proxy_file_signature:
             return
         self.proxy_file_signature = fingerprint
+        self.append_proxy_log("Proxy list file changed; blocking traffic during rescan.")
         self.proxy_router.set_blocked()
         self.proxy_route_blocked = True
         if fingerprint is None:
+            self.append_proxy_log("Proxy list file is missing; waiting for it to return.")
             self._stop_proxy_scan()
             self.status_label.setText("Proxy list not found — waiting for it to return")
             QMessageBox.warning(
@@ -744,6 +795,7 @@ class BrowserWindow(QMainWindow):
         try:
             profiles = load_proxy_list(self.proxy_list_path)
         except ValueError as exc:
+            self.append_proxy_log(f"Could not read updated proxy list: {exc}")
             self._stop_proxy_scan()
             self.status_label.setText("Waiting for a valid proxy list")
             QMessageBox.warning(self, "Could not read proxy list", str(exc))

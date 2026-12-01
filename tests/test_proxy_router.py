@@ -150,6 +150,7 @@ class ProxyRouterTests(unittest.TestCase):
             for index in range(3)
         ]
         progress: list[int] = []
+        checks: list[tuple[int, bool]] = []
         with patch("proxy_router.check_proxy", side_effect=(False, True)) as probe:
             result = find_working_proxy(
                 profiles,
@@ -157,10 +158,12 @@ class ProxyRouterTests(unittest.TestCase):
                 threading.Event(),
                 progress.append,
                 timeout_seconds=1,
+                on_check=lambda index, working: checks.append((index, working)),
             )
 
         self.assertEqual(result, ("found", 1))
         self.assertEqual(progress, [1])
+        self.assertEqual(checks, [(0, False), (1, True)])
         self.assertEqual(probe.call_count, 2)
 
     def test_scan_wraps_from_selected_index(self) -> None:

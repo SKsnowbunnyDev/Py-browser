@@ -589,6 +589,7 @@ def find_working_proxy(
     on_progress: Callable[[int], None],
     start_index: int = 0,
     timeout_seconds: float = 2.5,
+    on_check: Callable[[int, bool], None] | None = None,
 ) -> tuple[str, int | None]:
     if len(profiles) != len(proxy_ip_overrides):
         raise ValueError("Each proxy profile must have a matching IP override.")
@@ -600,11 +601,14 @@ def find_working_proxy(
         profile = profiles[index]
         if cancel.is_set():
             return "cancelled", None
-        if check_proxy(
+        working = check_proxy(
             profile,
             proxy_ip_overrides[index],
             timeout_seconds=timeout_seconds,
-        ):
+        )
+        if on_check is not None:
+            on_check(index, working)
+        if working:
             return ("cancelled", None) if cancel.is_set() else ("found", index)
         on_progress(checked)
     return "none", None
