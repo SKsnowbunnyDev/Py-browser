@@ -8,7 +8,17 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from PySide6.QtCore import QSettings, QStandardPaths, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import (
+    QObject,
+    QRunnable,
+    QSettings,
+    QStandardPaths,
+    QThreadPool,
+    QTimer,
+    QUrl,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import QAction, QColor, QPalette
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,6 +27,8 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDockWidget,
     QFileDialog,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -41,6 +53,12 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from proxy import validate_proxy_ip_override, validate_proxy_url
 from proxy_list import ProxyProfile, load_proxy_list
 from proxy_router import ProxyRouter, find_working_proxy
+from url_research import (
+    ResearchInputError,
+    UrlResearchResult,
+    public_source_urls,
+    research_url,
+)
 from wireguard_proxy import WireGuardProxy
 HOME_URL = "https://duckduckgo.com"
 START_PAGE_URL = "about:pybrowser"
@@ -524,6 +542,207 @@ class LibrarySidebar(QWidget):
             self.url_requested.emit(url)
 
 
+class UrlResearchTab(QWidget):
+    research_requested = Signal(str)
+    source_requested = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(32, 28, 32, 32)
+        layout.setSpacing(16)
+
+        title = QLabel("Site research", self)
+        title.setObjectName("researchTitle")
+        layout.addWidget(title)
+        description = QLabel(
+            "Review passive DNS and registration data, then open public sources.",
+            self,
+        )
+        description.setObjectName("researchDescription")
+        layout.addWidget(description)
+
+        search_row = QHBoxLayout()
+        self.target_input = QLineEdit(self)
+        self.target_input.setClearButtonEnabled(True)
+        self.target_input.setPlaceholderText("Enter a domain or website URL")
+        self.target_input.returnPressed.connect(self.submit_research)
+        search_row.addWidget(self.target_input, 1)
+        self.analyze_button = QPushButton("Analyze", self)
+        self.analyze_button.setObjectName("researchPrimary")
+        self.analyze_button.clicked.connect(self.submit_research)
+        search_row.addWidget(self.analyze_button)
+        layout.addLayout(search_row)
+
+        privacy_note = QLabel(
+            "Lookups run only when you click Analyze. DNS uses this device's "
+            "resolver; RDAP uses the browser's proxy route. Public source links "
+            "open as regular browser tabs.",
+            self,
+        )
+        privacy_note.setObjectName("researchNote")
+        privacy_note.setWordWrap(True)
+        layout.addWidget(privacy_note)
+
+        card = QFrame(self)
+        card.setObjectName("researchCard")
+        card_layout = QGridLayout(card)
+        card_layout.setContentsMargins(20, 18, 20, 18)
+        card_layout.setHorizontalSpacing(24)
+        card_layout.setVerticalSpacing(14)
+        self.result_values: dict[str, QLabel] = {}
+        fields = (
+            ("Host", "host"),
+            ("DNS addresses", "addresses"),
+            ("Registrar", "registrar"),
+            ("Registration events", "events"),
+            ("Name servers", "nameservers"),
+            ("Registry status", "statuses"),
+            ("RDAP lookup", "rdap"),
+        )
+        for row, (label, key) in enumerate(fields):
+            field_label = QLabel(label, card)
+            field_label.setObjectName("researchFieldLabel")
+            value_label = QLabel("Analyze a website to view results.", card)
+            value_label.setObjectName("researchFieldValue")
+            value_label.setTextFormat(Qt.TextFormat.PlainText)
+            value_label.setWordWrap(True)
+            card_layout.addWidget(field_label, row, 0, Qt.AlignmentFlag.AlignTop)
+            card_layout.addWidget(value_label, row, 1)
+            self.result_values[key] = value_label
+        layout.addWidget(card)
+
+        self.status_label = QLabel("", self)
+        self.status_label.setObjectName("researchStatus")
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+
+        sources_title = QLabel("Open public sources", self)
+        sources_title.setObjectName("researchSectionTitle")
+        layout.addWidget(sources_title)
+        self.source_urls: dict[str, str] = {}
+        sources_row = QHBoxLayout()
+        self.source_buttons: dict[str, QPushButton] = {}
+        for name in ("VirusTotal", "crt.sh", "urlscan.io"):
+            button = QPushButton(name, self)
+            button.setToolTip(f"Open {name} in a new browser tab")
+            button.clicked.connect(
+                lambda checked=False, source=name: self.open_source(source)
+            )
+            sources_row.addWidget(button)
+            self.source_buttons[name] = button
+        sources_row.addStretch(1)
+        self.sources_container = QWidget(self)
+        self.sources_container.setLayout(sources_row)
+        self.sources_container.hide()
+        layout.addWidget(self.sources_container)
+        layout.addStretch(1)
+
+    def set_target(self, target: str) -> None:
+        self.target_input.setText(target)
+        self.target_input.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.target_input.selectAll()
+
+    def submit_research(self) -> None:
+        target = self.target_input.text().strip()
+        if not target:
+            self.show_error("Enter a domain or website URL.")
+            return
+        self.research_requested.emit(target)
+
+    def begin_research(self) -> None:
+        self.analyze_button.setEnabled(False)
+        self.target_input.setEnabled(False)
+        self.status_label.setStyleSheet("")
+        self.status_label.setText("Looking up DNS and RDAP data...")
+        self.source_urls.clear()
+        self.sources_container.hide()
+        for value in self.result_values.values():
+            value.setText("Checking...")
+
+    def show_error(self, message: str) -> None:
+        self.analyze_button.setEnabled(True)
+        self.target_input.setEnabled(True)
+        self.status_label.setStyleSheet("color: #fca5a5;")
+        self.status_label.setText(message)
+        self.source_urls.clear()
+        self.sources_container.hide()
+        for value in self.result_values.values():
+            value.setText("No data available.")
+
+    def show_result(self, result: UrlResearchResult) -> None:
+        self.analyze_button.setEnabled(True)
+        self.target_input.setEnabled(True)
+        self.status_label.setStyleSheet("")
+        target = result.target
+        host_value = (
+            f"[{target.hostname}]"
+            if ":" in target.hostname
+            else target.hostname
+        )
+        if target.port is not None:
+            host_value = f"{host_value}:{target.port}"
+        self.result_values["host"].setText(f"{target.scheme}://{host_value}")
+        addresses = "\n".join(result.addresses) or "No IP addresses returned."
+        if result.dns_error:
+            addresses = f"{addresses}\nDNS: {result.dns_error}"
+        self.result_values["addresses"].setText(addresses)
+        self.result_values["registrar"].setText(
+            result.registrar or "Not provided by the registry."
+        )
+        events = "\n".join(
+            f"{action}: {date}" for action, date in result.registration_events
+        )
+        self.result_values["events"].setText(
+            events or "No registration dates returned."
+        )
+        self.result_values["nameservers"].setText(
+            "\n".join(result.nameservers) or "No name servers returned."
+        )
+        self.result_values["statuses"].setText(
+            "\n".join(result.statuses) or "No registry statuses returned."
+        )
+        self.result_values["rdap"].setText(
+            result.rdap_error or "Registration response received."
+        )
+        self.status_label.setText(f"Research complete for {target.hostname}.")
+        self.source_urls = public_source_urls(target)
+        self.sources_container.setVisible(bool(self.source_urls))
+
+    def open_source(self, name: str) -> None:
+        url = self.source_urls.get(name)
+        if url:
+            self.source_requested.emit(url)
+
+
+class _ResearchWorkerSignals(QObject):
+    completed = Signal(object, int, object, str)
+
+
+class _ResearchWorker(QRunnable):
+    def __init__(
+        self,
+        request_id: int,
+        target: str,
+        proxy_url: str,
+    ) -> None:
+        super().__init__()
+        self.request_id = request_id
+        self.target = target
+        self.proxy_url = proxy_url
+        self.signals = _ResearchWorkerSignals()
+        self.setAutoDelete(False)
+
+    def run(self) -> None:
+        try:
+            result = research_url(self.target, self.proxy_url)
+        except ResearchInputError as exc:
+            self.signals.completed.emit(self, self.request_id, None, str(exc))
+        else:
+            self.signals.completed.emit(self, self.request_id, result, "")
+
+
 class BrowserWindow(QMainWindow):
     def __init__(
         self,
@@ -612,6 +831,39 @@ class BrowserWindow(QMainWindow):
                 color: #f8fafc;
                 font-size: 18pt;
                 font-weight: 600;
+            }
+            QLabel#researchTitle {
+                color: #f8fafc;
+                font-size: 22pt;
+                font-weight: 650;
+            }
+            QLabel#researchDescription, QLabel#researchNote,
+            QLabel#researchFieldLabel {
+                color: #94a3b8;
+            }
+            QLabel#researchNote { font-size: 9pt; }
+            QLabel#researchSectionTitle {
+                color: #cbd5e1;
+                font-size: 11pt;
+                font-weight: 600;
+            }
+            QLabel#researchFieldLabel { font-weight: 600; }
+            QLabel#researchFieldValue { color: #e2e8f0; }
+            QLabel#researchStatus { color: #93c5fd; }
+            QFrame#researchCard {
+                background: #111827;
+                border: 1px solid #263449;
+                border-radius: 12px;
+            }
+            QPushButton#researchPrimary {
+                color: #ffffff;
+                background: #2563eb;
+                border-color: #3b82f6;
+                font-weight: 600;
+            }
+            QPushButton#researchPrimary:hover {
+                background: #1d4ed8;
+                border-color: #60a5fa;
             }
             QListWidget#historyList {
                 background: #0b1220;
@@ -720,6 +972,7 @@ class BrowserWindow(QMainWindow):
         self.tabs.tabBar().setExpanding(False)
         self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
         self.history_tab: HistoryTab | None = None
+        self.research_tab: UrlResearchTab | None = None
         self.tabs.tabCloseRequested.connect(self.close_tab)
         self.tabs.currentChanged.connect(self.update_address_bar)
         self.setCentralWidget(self.tabs)
@@ -773,6 +1026,12 @@ class BrowserWindow(QMainWindow):
             "History",
             self.open_history_tab,
             QStyle.StandardPixmap.SP_FileDialogDetailedView,
+        )
+        self._add_action(
+            toolbar,
+            "Research",
+            self.open_research_tab,
+            QStyle.StandardPixmap.SP_FileDialogInfoView,
         )
         self._add_action(
             toolbar,
@@ -830,6 +1089,12 @@ class BrowserWindow(QMainWindow):
         )
         self._add_menu_action(file_menu, "Close tab", self.close_current_tab)
         self._add_menu_action(file_menu, "Quit", self.close)
+        tools_menu = self.menuBar().addMenu("Tools")
+        self._add_menu_action(
+            tools_menu,
+            "Research current page",
+            self.open_research_tab,
+        )
 
         self.status_label = QLabel(self.proxy_status_text(), self)
         self.statusBar().addPermanentWidget(self.status_label)
@@ -845,6 +1110,8 @@ class BrowserWindow(QMainWindow):
         self.failed_urls: dict[QWebEngineView, str] = {}
         self.showing_error_pages: set[QWebEngineView] = set()
         self.start_page_views: set[QWebEngineView] = set()
+        self.research_request_id = 0
+        self.research_workers: set[_ResearchWorker] = set()
         self.proxy_scan_results: queue.Queue[
             tuple[int, str, int | None]
         ] = queue.Queue()
@@ -1014,6 +1281,9 @@ class BrowserWindow(QMainWindow):
             widget = self.tabs.widget(index)
             if widget is self.history_tab:
                 self.history_tab = None
+            elif widget is self.research_tab:
+                self.research_tab = None
+                self.research_request_id += 1
             self.tabs.removeTab(index)
             if widget is not None:
                 widget.deleteLater()
@@ -1027,6 +1297,9 @@ class BrowserWindow(QMainWindow):
             self.start_page_views.discard(widget)
         elif widget is self.history_tab:
             self.history_tab = None
+        elif widget is self.research_tab:
+            self.research_tab = None
+            self.research_request_id += 1
         self.tabs.removeTab(index)
         if widget is not None:
             widget.deleteLater()
@@ -1039,7 +1312,7 @@ class BrowserWindow(QMainWindow):
         view = self.current_view()
         if view is not None:
             self.navigate_to(target_for_input(self.address_bar.text()))
-        elif self.tabs.currentWidget() is self.history_tab:
+        elif self.tabs.currentWidget() in (self.history_tab, self.research_tab):
             self.add_tab(target_for_input(self.address_bar.text()))
 
     def navigate_to(self, target: str) -> None:
@@ -1051,7 +1324,7 @@ class BrowserWindow(QMainWindow):
             self.requested_urls[view] = target
             self.failed_urls.pop(view, None)
             view.setUrl(QUrl(target))
-        elif self.tabs.currentWidget() is self.history_tab:
+        elif self.tabs.currentWidget() in (self.history_tab, self.research_tab):
             self.add_tab(target)
 
     def on_url_changed(self, view: QWebEngineView, url: QUrl) -> None:
@@ -1093,6 +1366,9 @@ class BrowserWindow(QMainWindow):
             if self.tabs.currentWidget() is self.history_tab:
                 self.address_bar.clear()
                 self.setWindowTitle("History - Py Browser")
+            elif self.tabs.currentWidget() is self.research_tab:
+                self.address_bar.clear()
+                self.setWindowTitle("Site research - Py Browser")
             return
         if view in self.start_page_views:
             self.address_bar.clear()
@@ -1689,6 +1965,56 @@ class BrowserWindow(QMainWindow):
             index = self.tabs.indexOf(self.history_tab)
         self.refresh_history_tab()
         self.tabs.setCurrentIndex(index)
+
+    def open_research_tab(self) -> None:
+        target = None
+        view = self.current_view()
+        if view is not None and view.url().scheme() in {"http", "https"}:
+            target = view.url().toString()
+        if self.research_tab is None or self.tabs.indexOf(self.research_tab) < 0:
+            self.research_tab = UrlResearchTab(self)
+            self.research_tab.research_requested.connect(self.run_url_research)
+            self.research_tab.source_requested.connect(self.add_tab)
+            index = self.tabs.addTab(self.research_tab, "Research")
+        else:
+            index = self.tabs.indexOf(self.research_tab)
+        if target:
+            self.research_tab.set_target(target)
+        self.tabs.setCurrentIndex(index)
+
+    def run_url_research(self, target: str) -> None:
+        if self.research_tab is None:
+            return
+        self.research_request_id += 1
+        request_id = self.research_request_id
+        self.research_tab.begin_research()
+        worker = _ResearchWorker(
+            request_id,
+            target,
+            self.proxy_router.local_proxy_url,
+        )
+        worker.signals.completed.connect(self._on_research_completed)
+        self.research_workers.add(worker)
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_research_completed(
+        self,
+        worker: _ResearchWorker,
+        request_id: int,
+        result: object,
+        error: str,
+    ) -> None:
+        self.research_workers.discard(worker)
+        if (
+            request_id != self.research_request_id
+            or self.research_tab is None
+            or self.tabs.indexOf(self.research_tab) < 0
+        ):
+            return
+        if isinstance(result, UrlResearchResult):
+            self.research_tab.show_result(result)
+        else:
+            self.research_tab.show_error(error or "Research did not return a result.")
 
     def toggle_library_sidebar(self) -> None:
         if self.library_dock.isVisible():
