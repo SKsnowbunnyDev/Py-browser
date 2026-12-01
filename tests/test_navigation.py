@@ -1,0 +1,35 @@
+import unittest
+
+from browser_ui import HOME_URL, connection_error_html, target_for_input
+
+
+class TargetForInputTests(unittest.TestCase):
+    def test_empty_input_opens_home_page(self) -> None:
+        self.assertEqual(target_for_input("  "), HOME_URL)
+
+    def test_search_terms_are_encoded(self) -> None:
+        self.assertEqual(
+            target_for_input("cats and dogs"),
+            "https://duckduckgo.com/?q=cats%20and%20dogs",
+        )
+
+    def test_web_address_gets_https(self) -> None:
+        self.assertEqual(target_for_input("example.com"), "https://example.com")
+
+    def test_explicit_scheme_is_preserved(self) -> None:
+        self.assertEqual(target_for_input("http://example.com"), "http://example.com")
+
+    def test_proxy_error_page_explains_proxy_and_escapes_url(self) -> None:
+        page = connection_error_html("https://example.com/?q=<bad>", True)
+        self.assertIn("configured proxy could not be reached", page)
+        self.assertIn("&lt;bad&gt;", page)
+        self.assertNotIn("q=<bad>", page)
+
+    def test_https_proxy_error_mentions_certificate_hostname(self) -> None:
+        page = connection_error_html("https://example.com", True, https_proxy=True)
+        self.assertIn("hostname covered by its certificate", page)
+        self.assertIn("don&#x27;t disable certificate checks", page)
+
+
+if __name__ == "__main__":
+    unittest.main()
