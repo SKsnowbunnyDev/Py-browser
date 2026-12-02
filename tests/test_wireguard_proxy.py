@@ -1,6 +1,6 @@
 import unittest
 
-from wireguard_proxy import _render_wireproxy_config
+from py_browser.wireguard_proxy import _render_wireproxy_config
 
 
 class WireGuardProxyConfigTests(unittest.TestCase):

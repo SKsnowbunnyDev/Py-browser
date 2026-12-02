@@ -5,8 +5,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from proxy_list import ProxyProfile
-from proxy_router import (
+from py_browser.proxy_list import ProxyProfile
+from py_browser.proxy_router import (
     ProxyRouter,
     _ClientDisconnected,
     _read_client_headers,
@@ -150,7 +150,7 @@ class ProxyRouterTests(unittest.TestCase):
         client.close()
         try:
             with patch(
-                "proxy_router.select.select",
+                "py_browser.proxy_router.select.select",
                 return_value=([client], [], []),
             ):
                 with self.assertRaises(_ClientDisconnected):
@@ -183,7 +183,10 @@ class ProxyRouterTests(unittest.TestCase):
         ]
         progress: list[int] = []
         checks: list[tuple[int, bool]] = []
-        with patch("proxy_router.check_proxy", side_effect=(False, True)) as probe:
+        with patch(
+            "py_browser.proxy_router.check_proxy",
+            side_effect=(False, True),
+        ) as probe:
             result = find_working_proxy(
                 profiles,
                 ["", "", ""],
@@ -204,7 +207,10 @@ class ProxyRouterTests(unittest.TestCase):
             for index in range(3)
         ]
         progress: list[int] = []
-        with patch("proxy_router.check_proxy", side_effect=(False, True)) as probe:
+        with patch(
+            "py_browser.proxy_router.check_proxy",
+            side_effect=(False, True),
+        ) as probe:
             result = find_working_proxy(
                 profiles,
                 ["", "", ""],
@@ -224,7 +230,10 @@ class ProxyRouterTests(unittest.TestCase):
             for index in range(3)
         ]
         progress: list[int] = []
-        with patch("proxy_router.check_proxy", return_value=False) as probe:
+        with patch(
+            "py_browser.proxy_router.check_proxy",
+            return_value=False,
+        ) as probe:
             result = find_working_proxy(
                 profiles,
                 ["", "", ""],
@@ -258,7 +267,7 @@ class ProxyRouterTests(unittest.TestCase):
 
         try:
             with patch(
-                "proxy_router.ssl.create_default_context",
+                "py_browser.proxy_router.ssl.create_default_context",
                 return_value=PlaintextTestContext(),
             ):
                 self.assertTrue(check_proxy(profile, timeout_seconds=1))

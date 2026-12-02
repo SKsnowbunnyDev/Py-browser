@@ -2,7 +2,7 @@ import unittest
 from urllib.error import HTTPError
 from unittest.mock import patch
 
-from url_research import (
+from py_browser.url_research import (
     ResearchInputError,
     _rdap_summary,
     parse_research_target,
@@ -66,8 +66,14 @@ class UrlResearchTests(unittest.TestCase):
             "status": ["active"],
         }
         with (
-            patch("url_research._resolve_addresses", return_value=("203.0.113.5",)),
-            patch("url_research._fetch_rdap", return_value=rdap) as fetch_rdap,
+            patch(
+                "py_browser.url_research._resolve_addresses",
+                return_value=("203.0.113.5",),
+            ),
+            patch(
+                "py_browser.url_research._fetch_rdap",
+                return_value=rdap,
+            ) as fetch_rdap,
         ):
             result = research_url(
                 "example.com",
@@ -89,7 +95,7 @@ class UrlResearchTests(unittest.TestCase):
         )
 
     def test_non_public_ip_skips_rdap(self) -> None:
-        with patch("url_research._fetch_rdap") as fetch_rdap:
+        with patch("py_browser.url_research._fetch_rdap") as fetch_rdap:
             result = research_url("127.0.0.1", "http://127.0.0.1:8080")
 
         self.assertEqual(result.addresses, ("127.0.0.1",))
@@ -105,8 +111,14 @@ class UrlResearchTests(unittest.TestCase):
             None,
         )
         with (
-            patch("url_research._resolve_addresses", side_effect=OSError("DNS failed")),
-            patch("url_research._fetch_rdap", side_effect=rdap_error),
+            patch(
+                "py_browser.url_research._resolve_addresses",
+                side_effect=OSError("DNS failed"),
+            ),
+            patch(
+                "py_browser.url_research._fetch_rdap",
+                side_effect=rdap_error,
+            ),
         ):
             result = research_url("example.com", "http://127.0.0.1:8080")
 

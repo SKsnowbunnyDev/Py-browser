@@ -5,7 +5,7 @@ import socketserver
 import threading
 from urllib.parse import urlsplit
 
-from proxy_list import ProxyProfile
+from .proxy_list import ProxyProfile
 
 LOGGER = logging.getLogger(__name__)
 

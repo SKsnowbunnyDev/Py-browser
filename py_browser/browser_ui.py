@@ -1,770 +1,82 @@
 import hashlib
-import html
 import os
 import queue
 import shutil
 import threading
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote, urlsplit
 
 from PySide6.QtCore import (
-    QObject,
-    QRunnable,
     QSettings,
+    QThreadPool,
     QSize,
     QStandardPaths,
-    QThreadPool,
     QTimer,
     QUrl,
     Qt,
-    Signal,
 )
-from PySide6.QtGui import QAction, QColor, QPalette
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
     QDialog,
-    QDialogButtonBox,
     QDockWidget,
     QFileDialog,
-    QFrame,
-    QGridLayout,
-    QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QLineEdit,
     QMainWindow,
     QMessageBox,
     QProgressBar,
     QPlainTextEdit,
-    QPushButton,
-    QScrollArea,
     QSizePolicy,
     QStyle,
     QTabWidget,
     QToolBar,
     QToolButton,
-    QVBoxLayout,
-    QWidget,
 )
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
-from proxy import validate_proxy_ip_override, validate_proxy_url
-from proxy_list import ProxyProfile, load_proxy_list
-from proxy_router import ProxyRouter, find_working_proxy
-from url_research import (
-    ResearchInputError,
+from .browser_ui_dialogs import ProxySettingsDialog
+from .browser_ui_pages import (
+    HOME_URL,
+    BrowserPage,
+    HistoryTab,
+    LibrarySidebar,
+    START_PAGE_URL,
+    UrlResearchTab,
     UrlResearchResult,
-    public_source_urls,
-    research_url,
+    _ResearchWorker,
+    _ResearchWorkerSignals,
+    _start_page_cards,
+    connection_error_html,
+    start_page_html,
+    target_for_input,
 )
-from wireguard_proxy import WireGuardProxy
-HOME_URL = "https://duckduckgo.com"
-START_PAGE_URL = "about:pybrowser"
-
-
-def target_for_input(text: str) -> str:
-    value = text.strip()
-    if not value:
-        return START_PAGE_URL
-
-    lowered = value.lower()
-    if lowered.startswith(("http://", "https://", "file://", "about:")):
-        return value
-    if any(character.isspace() for character in value) or (
-        "." not in value
-        and not lowered.startswith(("localhost", "127.0.0.1", "[::1]"))
-    ):
-        return f"https://duckduckgo.com/?q={quote(value)}"
-    return f"https://{value}"
-
-
-def _start_page_cards(
-    entries: list[dict[str, str]],
-    empty_message: str,
-) -> str:
-    cards = []
-    for entry in entries[:8]:
-        target = entry["url"]
-        try:
-            parsed = urlsplit(target)
-            hostname = parsed.hostname
-        except ValueError:
-            continue
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not hostname
-            or parsed.username is not None
-            or parsed.password is not None
-        ):
-            continue
-        title = html.escape(entry["title"] or target)
-        url = html.escape(target, quote=True)
-        hostname = html.escape(hostname)
-        cards.append(
-            f'<a class="card" href="{url}">'
-            f'<span class="card-title">{title}</span>'
-            f'<span class="card-url">{hostname}</span></a>'
-        )
-    if cards:
-        return "".join(cards)
-    return f'<p class="empty">{html.escape(empty_message)}</p>'
-
-
-def start_page_html(
-    bookmarks: list[dict[str, str]],
-    recent_pages: list[dict[str, str]],
-) -> str:
-    shortcut_cards = _start_page_cards(bookmarks, "Bookmark a page to add a shortcut.")
-    recent_cards = _start_page_cards(recent_pages, "Your recent pages will show up here.")
-    return f"""
-        <!doctype html>
-        <html>
-          <head>
-            <meta charset="utf-8">
-            <meta name="color-scheme" content="dark">
-            <title>New tab</title>
-            <style>
-              * {{ box-sizing: border-box; }}
-              body {{ margin: 0; min-height: 100vh; background: #0b1120;
-                     color: #e2e8f0; font: 16px 'Segoe UI', sans-serif; }}
-              main {{ width: min(900px, calc(100% - 40px)); margin: 0 auto;
-                      padding: 9vh 0 64px; }}
-              .brand {{ color: #a78bfa; font-size: 13px; font-weight: 700;
-                        letter-spacing: .12em; text-transform: uppercase; }}
-              h1 {{ margin: 10px 0 8px; color: #f8fafc; font-size: clamp(32px, 5vw, 44px);
-                    letter-spacing: -.03em; }}
-              .welcome {{ margin: 0 0 30px; color: #94a3b8; font-size: 17px; }}
-              form {{ display: flex; gap: 10px; padding: 8px;
-                      background: #151f30; border: 1px solid #334155;
-                      border-radius: 16px; box-shadow: 0 16px 44px #02061788; }}
-              form:focus-within {{ border-color: #60a5fa;
-                                   box-shadow: 0 16px 44px #02061788, 0 0 0 3px #3b82f61a; }}
-              input {{ flex: 1; min-width: 0; padding: 12px 14px; color: #f8fafc;
-                       background: transparent; border: 0; outline: 0;
-                       font: inherit; }}
-              button {{ padding: 0 20px; color: #0b1120; background: #a78bfa;
-                        border: 0; border-radius: 10px; font: inherit;
-                        font-weight: 700; cursor: pointer; }}
-              button:hover {{ background: #c4b5fd; }}
-              section {{ margin-top: 38px; }}
-              h2 {{ margin: 0 0 14px; color: #cbd5e1; font-size: 15px;
-                    font-weight: 650; }}
-              .grid {{ display: grid; grid-template-columns:
-                       repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }}
-              .card {{ display: flex; min-height: 72px; flex-direction: column;
-                       justify-content: center; gap: 7px; padding: 14px 16px;
-                       color: #e2e8f0; background: #111827;
-                       border: 1px solid #263449; border-radius: 12px;
-                       text-decoration: none; transition: background .15s,
-                       border-color .15s, transform .15s; }}
-              .card:hover {{ background: #1b273a; border-color: #7c6bb1;
-                             transform: translateY(-1px); }}
-              .card-title {{ overflow: hidden; font-weight: 600;
-                             text-overflow: ellipsis; white-space: nowrap; }}
-              .card-url, .empty {{ color: #94a3b8; font-size: 13px; }}
-            </style>
-          </head>
-          <body><main>
-            <div class="brand">Py Browser</div>
-            <h1>Where to next?</h1>
-            <p class="welcome">Search the web or pick up where you left off.</p>
-            <form action="{HOME_URL}/" method="get">
-              <input name="q" type="search" placeholder="Search or enter an address"
-                     aria-label="Search the web" autofocus>
-              <button type="submit">Search</button>
-            </form>
-            <section><h2>Shortcuts</h2><div class="grid">{shortcut_cards}</div></section>
-            <section><h2>Recently visited</h2><div class="grid">{recent_cards}</div></section>
-          </main></body>
-        </html>
-    """
-
-
-def connection_error_html(
-    target: str,
-    proxy_configured: bool,
-    https_proxy: bool = False,
-    proxy_waiting: bool = False,
-) -> str:
-    escaped_target = html.escape(target, quote=True)
-    if proxy_waiting:
-        message = (
-            "The browser is waiting for a working proxy. It will not connect "
-            "directly and will retry when the proxy list changes."
-        )
-    elif https_proxy:
-        message = (
-            "The TLS certificate was rejected. Verify that the HTTPS proxy URL "
-            "uses the hostname covered by its certificate; don't disable "
-            "certificate checks."
-        )
-    elif proxy_configured:
-        message = (
-            "The configured proxy could not be reached. Check that the proxy "
-            "service is running, or open Proxy settings to change it."
-        )
-    else:
-        message = "Check your internet connection, then try the page again."
-    return f"""
-        <!doctype html>
-        <html>
-          <head>
-            <meta charset="utf-8">
-            <meta name="color-scheme" content="light">
-            <style>
-              body {{ margin: 0; background: #f3f5f8; color: #202938;
-                     font: 16px 'Segoe UI', sans-serif; }}
-              main {{ max-width: 620px; margin: 12vh auto; padding: 36px;
-                      background: white; border: 1px solid #e0e5ed;
-                      border-radius: 16px; box-shadow: 0 12px 36px #17203312; }}
-              .tag {{ color: #56657a; font-size: 13px; font-weight: 600;
-                      text-transform: uppercase; letter-spacing: .08em; }}
-              h1 {{ margin: 12px 0; font-size: 28px; }}
-              p {{ color: #526176; line-height: 1.6; }}
-              .url {{ overflow-wrap: anywhere; font-size: 13px; }}
-              a {{ display: inline-block; margin-top: 12px; padding: 10px 18px;
-                   border-radius: 9px; background: #2563eb; color: white;
-                   text-decoration: none; font-weight: 600; }}
-              a:hover {{ background: #1d4ed8; }}
-            </style>
-          </head>
-          <body><main>
-            <div class="tag">Py Browser</div>
-            <h1>Couldn't load this page</h1>
-            <p>{html.escape(message)}</p>
-            <p class="url">{escaped_target}</p>
-            <a href="{escaped_target}">Try again</a>
-          </main></body>
-        </html>
-    """
-
-
-class ProxySettingsDialog(QDialog):
-    def __init__(
-        self,
-        proxy_url: str,
-        proxy_ip: str,
-        proxy_list_path: str = "",
-        proxy_list_index: int = -1,
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Proxy settings")
-        self.setMinimumWidth(520)
-        self.setObjectName("proxySettingsDialog")
-        self.proxy_profiles: list[ProxyProfile] = []
-        self.loaded_proxy_file_path = ""
-        self.proxy_file_reloaded = False
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(10)
-        heading = QLabel("Connection")
-        heading.setObjectName("settingsHeading")
-        layout.addWidget(heading)
-        layout.addWidget(QLabel("Browser proxy URL"))
-        self.proxy_input = QLineEdit(proxy_url, self)
-        self.proxy_input.setPlaceholderText(
-            "Leave blank for direct, or enter socks5://127.0.0.1:9050"
-        )
-        layout.addWidget(self.proxy_input)
-        layout.addWidget(QLabel("HTTPS proxy IPv4 override (optional)"))
-        self.proxy_ip_input = QLineEdit(proxy_ip, self)
-        self.proxy_ip_input.setPlaceholderText("Example: 203.0.113.10")
-        layout.addWidget(self.proxy_ip_input)
-
-        layout.addWidget(QLabel("Proxy list file (one proxy per line)"))
-        file_row = QHBoxLayout()
-        self.proxy_file_input = QLineEdit(proxy_list_path, self)
-        self.proxy_file_input.setPlaceholderText("Select a .txt proxy list")
-        file_row.addWidget(self.proxy_file_input)
-        browse_button = QPushButton("Browse…", self)
-        browse_button.clicked.connect(self.browse_proxy_file)
-        file_row.addWidget(browse_button)
-        load_button = QPushButton("Load", self)
-        load_button.clicked.connect(
-            lambda checked=False: self.load_proxy_file(user_initiated=True)
-        )
-        file_row.addWidget(load_button)
-        layout.addLayout(file_row)
-
-        self.profile_combo = QComboBox(self)
-        self.profile_combo.addItem("Use manual proxy URL", None)
-        self.profile_combo.currentIndexChanged.connect(
-            self.on_profile_selection_changed
-        )
-        layout.addWidget(self.profile_combo)
-        if proxy_list_path:
-            self.load_proxy_file(proxy_list_index)
-
-        layout.addWidget(
-            QLabel(
-                "Use a proxy service that is already running. Changes apply "
-                "without restarting; open tabs reload through the new proxy. "
-                "When a list is selected, the browser checks entries in order "
-                "and watches the file if none work. "
-                "An IP override maps the URL's "
-                "hostname to this address in the browser only; TLS still "
-                "validates the hostname. Use only a mapping confirmed by your "
-                "provider. Proxy-list credentials are read from the file and "
-                "kept in memory; the file itself contains plaintext passwords. "
-                "SOCKS5 authentication is unencrypted between the browser and "
-                "the upstream SOCKS5 proxy. Lines in host:port:user:password "
-                "format default to HTTP; prefix them with https:// or socks5:// "
-                "to select another proxy type. WireGuard can be used as a "
-                "browser-only tunnel when wireproxy is installed."
-            )
-        )
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Save
-            | QDialogButtonBox.StandardButton.Cancel,
-            parent=self,
-        )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def browse_proxy_file(self) -> None:
-        path, _selected_filter = QFileDialog.getOpenFileName(
-            self,
-            "Open proxy list",
-            self.proxy_file_input.text() or os.path.abspath("proxy.txt"),
-            "Proxy lists (*.txt *.lst *.conf);;All files (*)",
-        )
-        if not path:
-            return
-        self.proxy_file_input.setText(path)
-        self.load_proxy_file(user_initiated=True)
-
-    def load_proxy_file(
-        self,
-        selected_index: int | None = None,
-        user_initiated: bool = False,
-    ) -> None:
-        path = self.proxy_file_input.text().strip()
-        try:
-            profiles = load_proxy_list(path)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Could not load proxy list", str(exc))
-            return
-
-        self.proxy_profiles = profiles
-        self.loaded_proxy_file_path = path
-        self.proxy_file_reloaded = self.proxy_file_reloaded or user_initiated
-        self.profile_combo.blockSignals(True)
-        self.profile_combo.clear()
-        self.profile_combo.addItem("Use manual proxy URL", None)
-        for index, profile in enumerate(profiles):
-            self.profile_combo.addItem(profile.label, index)
-        if selected_index is not None and 0 <= selected_index < len(profiles):
-            self.profile_combo.setCurrentIndex(selected_index + 1)
-        elif user_initiated:
-            self.profile_combo.setCurrentIndex(1)
-        else:
-            self.profile_combo.setCurrentIndex(0)
-        self.profile_combo.blockSignals(False)
-        self.on_profile_selection_changed(self.profile_combo.currentIndex())
-
-    def on_profile_selection_changed(self, _index: int) -> None:
-        selected_index = self.selected_profile_index()
-        uses_file_profile = selected_index is not None
-        self.proxy_input.setEnabled(not uses_file_profile)
-        if selected_index is not None and selected_index < len(self.proxy_profiles):
-            profile = self.proxy_profiles[selected_index]
-            if self.proxy_input.text().strip() != profile.proxy_url:
-                self.proxy_ip_input.clear()
-                self.proxy_input.setText(profile.proxy_url)
-
-    def selected_profile_index(self) -> int | None:
-        index = self.profile_combo.currentData()
-        return index if isinstance(index, int) else None
-
-    def proxy_list_path(self) -> str:
-        if self.selected_profile_index() is None:
-            return ""
-        return self.proxy_file_input.text().strip()
-
-    def proxy_url(self) -> str:
-        profile_index = self.selected_profile_index()
-        if profile_index is not None:
-            if self.loaded_proxy_file_path != self.proxy_file_input.text().strip():
-                raise ValueError("Load the changed proxy-list file before saving.")
-            if profile_index >= len(self.proxy_profiles):
-                raise ValueError("The selected proxy profile is no longer available.")
-            return self.proxy_profiles[profile_index].proxy_url
-        return self.proxy_input.text().strip()
-
-    def selected_profile(self) -> ProxyProfile | None:
-        profile_index = self.selected_profile_index()
-        if profile_index is None:
-            return None
-        if self.loaded_proxy_file_path != self.proxy_file_input.text().strip():
-            raise ValueError("Load the changed proxy-list file before saving.")
-        if profile_index >= len(self.proxy_profiles):
-            raise ValueError("The selected proxy profile is no longer available.")
-        return self.proxy_profiles[profile_index]
-
-    def proxy_ip(self) -> str:
-        return self.proxy_ip_input.text().strip()
-
-
-class BrowserPage(QWebEnginePage):
-    def __init__(self, profile, parent, create_tab) -> None:
-        super().__init__(profile, parent)
-        self.create_tab = create_tab
-
-    def createWindow(self, _window_type):
-        view = self.create_tab("about:blank")
-        return view.page()
-
-
-class HistoryTab(QWidget):
-    history_requested = Signal(str)
-    clear_requested = Signal()
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 24, 28, 28)
-        layout.setSpacing(14)
-
-        header = QHBoxLayout()
-        title = QLabel("History", self)
-        title.setObjectName("historyTitle")
-        header.addWidget(title)
-        header.addStretch(1)
-        clear_button = QPushButton("Clear history", self)
-        clear_button.clicked.connect(self.clear_requested)
-        header.addWidget(clear_button)
-        layout.addLayout(header)
-
-        self.search_input = QLineEdit(self)
-        self.search_input.setPlaceholderText("Search history")
-        self.search_input.setClearButtonEnabled(True)
-        self.search_input.textChanged.connect(self.filter_entries)
-        layout.addWidget(self.search_input)
-
-        self.entries_list = QListWidget(self)
-        self.entries_list.setObjectName("historyList")
-        self.entries_list.itemActivated.connect(self.open_entry)
-        layout.addWidget(self.entries_list)
-
-    def set_entries(self, entries: list[dict[str, str]]) -> None:
-        self.entries_list.clear()
-        if not entries:
-            empty_item = QListWidgetItem("No history yet")
-            empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.entries_list.addItem(empty_item)
-            return
-
-        for entry in entries:
-            title = entry["title"] or entry["url"]
-            item = QListWidgetItem(f"{title}\n{entry['url']}")
-            item.setData(Qt.ItemDataRole.UserRole, entry["url"])
-            item.setToolTip(entry["url"])
-            self.entries_list.addItem(item)
-        self.filter_entries(self.search_input.text())
-
-    def filter_entries(self, text: str) -> None:
-        query = text.strip().casefold()
-        for index in range(self.entries_list.count()):
-            item = self.entries_list.item(index)
-            item.setHidden(bool(query and query not in item.text().casefold()))
-
-    def open_entry(self, item: QListWidgetItem) -> None:
-        url = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(url, str):
-            self.history_requested.emit(url)
-
-
-class LibrarySidebar(QWidget):
-    url_requested = Signal(str)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 12, 10, 10)
-        layout.setSpacing(10)
-
-        self.search_input = QLineEdit(self)
-        self.search_input.setPlaceholderText("Filter bookmarks and history")
-        self.search_input.setClearButtonEnabled(True)
-        self.search_input.textChanged.connect(self.filter_entries)
-        layout.addWidget(self.search_input)
-
-        self.tabs = QTabWidget(self)
-        self.tabs.setObjectName("libraryTabs")
-        self.bookmarks_list = QListWidget(self)
-        self.bookmarks_list.setObjectName("libraryList")
-        self.history_list = QListWidget(self)
-        self.history_list.setObjectName("libraryList")
-        self.tabs.addTab(self.bookmarks_list, "Bookmarks")
-        self.tabs.addTab(self.history_list, "History")
-        self.bookmarks_list.itemActivated.connect(self.open_entry)
-        self.history_list.itemActivated.connect(self.open_entry)
-        layout.addWidget(self.tabs)
-
-    def set_entries(
-        self,
-        bookmarks: list[dict[str, str]],
-        history: list[dict[str, str]],
-    ) -> None:
-        self._populate_list(self.bookmarks_list, bookmarks, "No bookmarks yet.")
-        self._populate_list(self.history_list, history, "No history yet.")
-        self.filter_entries(self.search_input.text())
-
-    @staticmethod
-    def _populate_list(
-        target_list: QListWidget,
-        entries: list[dict[str, str]],
-        empty_message: str,
-    ) -> None:
-        target_list.clear()
-        if not entries:
-            empty_item = QListWidgetItem(empty_message)
-            empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
-            target_list.addItem(empty_item)
-            return
-        for entry in entries:
-            url = entry["url"]
-            item = QListWidgetItem(f"{entry['title'] or url}\n{url}")
-            item.setData(Qt.ItemDataRole.UserRole, url)
-            item.setToolTip(url)
-            target_list.addItem(item)
-
-    def filter_entries(self, text: str) -> None:
-        query = text.strip().casefold()
-        for target_list in (self.bookmarks_list, self.history_list):
-            for index in range(target_list.count()):
-                item = target_list.item(index)
-                item.setHidden(
-                    item.data(Qt.ItemDataRole.UserRole) is not None
-                    and bool(query and query not in item.text().casefold())
-                )
-
-    def open_entry(self, item: QListWidgetItem) -> None:
-        url = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(url, str):
-            self.url_requested.emit(url)
-
-
-class UrlResearchTab(QWidget):
-    research_requested = Signal(str)
-    source_requested = Signal(str)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        outer_layout = QVBoxLayout(self)
-        outer_layout.setContentsMargins(0, 0, 0, 0)
-        scroll_area = QScrollArea(self)
-        scroll_area.setObjectName("researchScrollArea")
-        scroll_area.setWidgetResizable(True)
-        scroll_area.setFrameShape(QFrame.Shape.NoFrame)
-        scroll_area.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
-        content = QWidget()
-        scroll_area.setWidget(content)
-        outer_layout.addWidget(scroll_area)
-
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(32, 28, 32, 32)
-        layout.setSpacing(16)
-
-        title = QLabel("Site research", content)
-        title.setObjectName("researchTitle")
-        layout.addWidget(title)
-        description = QLabel(
-            "Review passive DNS and registration data, then open public sources.",
-            content,
-        )
-        description.setObjectName("researchDescription")
-        layout.addWidget(description)
-
-        search_row = QHBoxLayout()
-        self.target_input = QLineEdit(content)
-        self.target_input.setClearButtonEnabled(True)
-        self.target_input.setPlaceholderText("Enter a domain or website URL")
-        self.target_input.returnPressed.connect(self.submit_research)
-        search_row.addWidget(self.target_input, 1)
-        self.analyze_button = QPushButton("Analyze", content)
-        self.analyze_button.setObjectName("researchPrimary")
-        self.analyze_button.clicked.connect(self.submit_research)
-        search_row.addWidget(self.analyze_button)
-        layout.addLayout(search_row)
-
-        privacy_note = QLabel(
-            "Lookups run only when you click Analyze. DNS uses this device's "
-            "resolver; RDAP uses the browser's proxy route. Public source links "
-            "open as regular browser tabs.",
-            content,
-        )
-        privacy_note.setObjectName("researchNote")
-        privacy_note.setWordWrap(True)
-        layout.addWidget(privacy_note)
-
-        card = QFrame(content)
-        card.setObjectName("researchCard")
-        card_layout = QGridLayout(card)
-        card_layout.setContentsMargins(20, 18, 20, 18)
-        card_layout.setHorizontalSpacing(24)
-        card_layout.setVerticalSpacing(14)
-        self.result_values: dict[str, QLabel] = {}
-        fields = (
-            ("Host", "host"),
-            ("DNS addresses", "addresses"),
-            ("Registrar", "registrar"),
-            ("Registration events", "events"),
-            ("Name servers", "nameservers"),
-            ("Registry status", "statuses"),
-            ("RDAP lookup", "rdap"),
-        )
-        for row, (label, key) in enumerate(fields):
-            field_label = QLabel(label, card)
-            field_label.setObjectName("researchFieldLabel")
-            value_label = QLabel("Analyze a website to view results.", card)
-            value_label.setObjectName("researchFieldValue")
-            value_label.setTextFormat(Qt.TextFormat.PlainText)
-            value_label.setWordWrap(True)
-            card_layout.addWidget(field_label, row, 0, Qt.AlignmentFlag.AlignTop)
-            card_layout.addWidget(value_label, row, 1)
-            self.result_values[key] = value_label
-        layout.addWidget(card)
-
-        self.status_label = QLabel("", content)
-        self.status_label.setObjectName("researchStatus")
-        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.status_label.setWordWrap(True)
-        layout.addWidget(self.status_label)
-
-        sources_title = QLabel("Open public sources", content)
-        sources_title.setObjectName("researchSectionTitle")
-        layout.addWidget(sources_title)
-        self.source_urls: dict[str, str] = {}
-        sources_row = QHBoxLayout()
-        self.source_buttons: dict[str, QPushButton] = {}
-        for name in ("VirusTotal", "crt.sh", "urlscan.io"):
-            button = QPushButton(name, content)
-            button.setToolTip(f"Open {name} in a new browser tab")
-            button.clicked.connect(
-                lambda checked=False, source=name: self.open_source(source)
-            )
-            sources_row.addWidget(button)
-            self.source_buttons[name] = button
-        sources_row.addStretch(1)
-        self.sources_container = QWidget(content)
-        self.sources_container.setLayout(sources_row)
-        self.sources_container.hide()
-        layout.addWidget(self.sources_container)
-        layout.addStretch(1)
-
-    def set_target(self, target: str) -> None:
-        self.target_input.setText(target)
-        self.target_input.setFocus(Qt.FocusReason.OtherFocusReason)
-        self.target_input.selectAll()
-
-    def submit_research(self) -> None:
-        target = self.target_input.text().strip()
-        if not target:
-            self.show_error("Enter a domain or website URL.")
-            return
-        self.research_requested.emit(target)
-
-    def begin_research(self) -> None:
-        self.analyze_button.setEnabled(False)
-        self.target_input.setEnabled(False)
-        self.status_label.setStyleSheet("")
-        self.status_label.setText("Looking up DNS and RDAP data...")
-        self.source_urls.clear()
-        self.sources_container.hide()
-        for value in self.result_values.values():
-            value.setText("Checking...")
-
-    def show_error(self, message: str) -> None:
-        self.analyze_button.setEnabled(True)
-        self.target_input.setEnabled(True)
-        self.status_label.setStyleSheet("color: #fca5a5;")
-        self.status_label.setText(message)
-        self.source_urls.clear()
-        self.sources_container.hide()
-        for value in self.result_values.values():
-            value.setText("No data available.")
-
-    def show_result(self, result: UrlResearchResult) -> None:
-        self.analyze_button.setEnabled(True)
-        self.target_input.setEnabled(True)
-        self.status_label.setStyleSheet("")
-        target = result.target
-        host_value = (
-            f"[{target.hostname}]"
-            if ":" in target.hostname
-            else target.hostname
-        )
-        if target.port is not None:
-            host_value = f"{host_value}:{target.port}"
-        self.result_values["host"].setText(f"{target.scheme}://{host_value}")
-        addresses = "\n".join(result.addresses) or "No IP addresses returned."
-        if result.dns_error:
-            addresses = f"{addresses}\nDNS: {result.dns_error}"
-        self.result_values["addresses"].setText(addresses)
-        self.result_values["registrar"].setText(
-            result.registrar or "Not provided by the registry."
-        )
-        events = "\n".join(
-            f"{action}: {date}" for action, date in result.registration_events
-        )
-        self.result_values["events"].setText(
-            events or "No registration dates returned."
-        )
-        self.result_values["nameservers"].setText(
-            "\n".join(result.nameservers) or "No name servers returned."
-        )
-        self.result_values["statuses"].setText(
-            "\n".join(result.statuses) or "No registry statuses returned."
-        )
-        self.result_values["rdap"].setText(
-            result.rdap_error or "Registration response received."
-        )
-        self.status_label.setText(f"Research complete for {target.hostname}.")
-        self.source_urls = public_source_urls(target)
-        self.sources_container.setVisible(bool(self.source_urls))
-
-    def open_source(self, name: str) -> None:
-        url = self.source_urls.get(name)
-        if url:
-            self.source_requested.emit(url)
-
-
-class _ResearchWorkerSignals(QObject):
-    completed = Signal(object, int, object, str)
-
-
-class _ResearchWorker(QRunnable):
-    def __init__(
-        self,
-        request_id: int,
-        target: str,
-        proxy_url: str,
-    ) -> None:
-        super().__init__()
-        self.request_id = request_id
-        self.target = target
-        self.proxy_url = proxy_url
-        self.signals = _ResearchWorkerSignals()
-        self.setAutoDelete(False)
-
-    def run(self) -> None:
-        try:
-            result = research_url(self.target, self.proxy_url)
-        except ResearchInputError as exc:
-            self.signals.completed.emit(self, self.request_id, None, str(exc))
-        else:
-            self.signals.completed.emit(self, self.request_id, result, "")
+from .browser_ui_theme import BROWSER_STYLESHEET, create_browser_palette
+from .proxy import validate_proxy_ip_override, validate_proxy_url
+from .proxy_list import ProxyProfile, load_proxy_list
+from .proxy_router import ProxyRouter, find_working_proxy
+from .wireguard_proxy import WireGuardProxy
+
+
+__all__ = [
+    "BrowserWindow",
+    "BrowserPage",
+    "HistoryTab",
+    "LibrarySidebar",
+    "ProxySettingsDialog",
+    "UrlResearchTab",
+    "UrlResearchResult",
+    "HOME_URL",
+    "START_PAGE_URL",
+    "_ResearchWorker",
+    "_ResearchWorkerSignals",
+    "_start_page_cards",
+    "connection_error_html",
+    "run_browser",
+    "start_page_html",
+    "target_for_input",
+]
 
 
 class BrowserWindow(QMainWindow):
@@ -788,268 +100,7 @@ class BrowserWindow(QMainWindow):
 
         self.setWindowTitle("Py Browser")
         self.resize(1280, 820)
-        self.setStyleSheet(
-            """
-            QMainWindow, QDialog {
-                background: #0b1120;
-                color: #e2e8f0;
-                font-family: "Segoe UI";
-                font-size: 10pt;
-            }
-            QDialog#proxySettingsDialog {
-                background: #101827;
-            }
-            QLabel#settingsHeading {
-                color: #f8fafc;
-                font-size: 18pt;
-                font-weight: 650;
-                margin-bottom: 4px;
-            }
-            QMenuBar, QToolBar, QStatusBar, QDockWidget {
-                background: #111827;
-                color: #e2e8f0;
-            }
-            QMenuBar { border-bottom: 1px solid #263449; }
-            QMenuBar::item {
-                color: #cbd5e1;
-                padding: 8px 12px;
-                margin: 3px 2px;
-                border-radius: 6px;
-            }
-            QMenuBar::item:selected, QMenu::item:selected {
-                background: #263b5d;
-                color: #f8fafc;
-            }
-            QMenu {
-                background: #151f30;
-                color: #e2e8f0;
-                border: 1px solid #334155;
-                padding: 5px;
-            }
-            QMenu::item { color: #e2e8f0; padding: 8px 28px 8px 14px; }
-            QToolBar {
-                border: 0;
-                spacing: 6px;
-                padding: 7px 10px;
-            }
-            QToolBar#navigationToolbar {
-                min-height: 54px;
-                border-bottom: 1px solid #263449;
-            }
-            QToolBar#bookmarksToolbar {
-                min-height: 34px;
-                border-bottom: 1px solid #263449;
-            }
-            QToolButton {
-                color: #cbd5e1;
-                background: transparent;
-                padding: 7px 9px;
-                border: 1px solid transparent;
-                border-radius: 8px;
-            }
-            QToolButton:hover { background: #23314a; color: #f8fafc; }
-            QToolButton:pressed { background: #1d4ed8; color: #ffffff; }
-            QToolButton:disabled { color: #64748b; }
-            QToolButton#newTabButton {
-                background: #1b273a;
-                border: 1px solid #334155;
-                font-size: 14pt;
-                font-weight: 600;
-                min-width: 34px;
-                max-width: 34px;
-                min-height: 34px;
-                max-height: 34px;
-                padding: 0;
-            }
-            QToolButton#newTabButton:hover {
-                background: #263b5d;
-                border-color: #60a5fa;
-            }
-            QLineEdit, QComboBox, QPlainTextEdit {
-                color: #e2e8f0;
-                background: #0b1220;
-                selection-color: #ffffff;
-                selection-background-color: #2563eb;
-                border: 1px solid #334155;
-                border-radius: 9px;
-                padding: 8px 11px;
-            }
-            QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {
-                border: 1px solid #60a5fa;
-            }
-            QLineEdit#addressBar {
-                min-height: 34px;
-                background: #151f30;
-                border: 1px solid #334155;
-                border-radius: 11px;
-                padding: 7px 12px;
-                font-size: 11pt;
-            }
-            QLineEdit#addressBar:focus {
-                background: #19253a;
-                border: 1px solid #60a5fa;
-            }
-            QLineEdit:disabled { color: #64748b; background: #111827; }
-            QComboBox QAbstractItemView {
-                color: #e2e8f0;
-                background: #151f30;
-                selection-background-color: #263b5d;
-                border: 1px solid #334155;
-            }
-            QLabel#historyTitle {
-                color: #f8fafc;
-                font-size: 18pt;
-                font-weight: 600;
-            }
-            QLabel#researchTitle {
-                color: #f8fafc;
-                font-size: 22pt;
-                font-weight: 650;
-            }
-            QLabel#researchDescription, QLabel#researchNote,
-            QLabel#researchFieldLabel {
-                color: #94a3b8;
-            }
-            QLabel#researchNote { font-size: 9pt; }
-            QLabel#researchSectionTitle {
-                color: #cbd5e1;
-                font-size: 11pt;
-                font-weight: 600;
-            }
-            QLabel#researchFieldLabel { font-weight: 600; }
-            QLabel#researchFieldValue { color: #e2e8f0; }
-            QLabel#researchStatus { color: #93c5fd; }
-            QFrame#researchCard {
-                background: #111827;
-                border: 1px solid #263449;
-                border-radius: 12px;
-            }
-            QPushButton#researchPrimary {
-                color: #ffffff;
-                background: #2563eb;
-                border-color: #3b82f6;
-                font-weight: 600;
-            }
-            QPushButton#researchPrimary:hover {
-                background: #1d4ed8;
-                border-color: #60a5fa;
-            }
-            QListWidget#historyList {
-                background: #0b1220;
-                border: 1px solid #263449;
-                border-radius: 10px;
-                padding: 6px;
-            }
-            QListWidget#historyList::item {
-                color: #e2e8f0;
-                padding: 12px;
-                border-bottom: 1px solid #1f2937;
-                border-radius: 6px;
-            }
-            QListWidget#historyList::item:hover { background: #172338; }
-            QListWidget#historyList::item:selected {
-                background: #263b5d;
-                color: #ffffff;
-            }
-            QListWidget#libraryList {
-                background: #0b1220;
-                border: 0;
-                padding: 2px;
-            }
-            QListWidget#libraryList::item {
-                color: #cbd5e1;
-                padding: 10px 8px;
-                border-bottom: 1px solid #1f2937;
-                border-radius: 6px;
-            }
-            QListWidget#libraryList::item:hover { background: #1b273a; }
-            QListWidget#libraryList::item:selected {
-                color: #ffffff;
-                background: #263b5d;
-            }
-            QTabWidget#libraryTabs::pane { border: 0; }
-            QTabWidget::pane {
-                border: 1px solid #1f2937;
-                background: #0b1120;
-            }
-            QTabBar { color: #94a3b8; background: #111827; }
-            QTabBar::tab {
-                color: #94a3b8;
-                background: #111827;
-                padding: 10px 16px;
-                margin-right: 4px;
-                border-top-left-radius: 8px;
-                border-top-right-radius: 8px;
-            }
-            QTabBar::tab:hover { color: #e2e8f0; background: #1b273a; }
-            QTabBar::tab:selected {
-                color: #f8fafc;
-                background: #0b1120;
-                border-bottom: 2px solid #60a5fa;
-            }
-            QTabBar::close-button {
-                width: 14px;
-                height: 14px;
-                subcontrol-position: right;
-                margin: 0 4px 0 8px;
-                border-radius: 7px;
-            }
-            QTabBar::close-button:hover {
-                background: #475569;
-            }
-            QLabel { color: #cbd5e1; }
-            QLabel#proxyStatus {
-                color: #94a3b8;
-                background: #111827;
-                border: 1px solid #263449;
-                border-radius: 8px;
-                padding: 4px 8px;
-            }
-            QPushButton {
-                color: #e2e8f0;
-                background: #1f2937;
-                padding: 8px 14px;
-                border: 1px solid #334155;
-                border-radius: 8px;
-            }
-            QPushButton:hover { background: #29384f; border-color: #475569; }
-            QPushButton:pressed { background: #1d4ed8; }
-            QDockWidget::title {
-                background: #111827;
-                color: #cbd5e1;
-                padding: 7px 10px;
-            }
-            QStatusBar { border-top: 1px solid #263449; }
-            QProgressBar {
-                color: #e2e8f0;
-                background: #1f2937;
-                border: 0;
-                border-radius: 5px;
-                text-align: center;
-            }
-            QProgressBar::chunk { background: #3b82f6; border-radius: 5px; }
-            QScrollBar:vertical {
-                width: 10px;
-                background: #111827;
-                margin: 0;
-            }
-            QScrollBar::handle:vertical {
-                min-height: 24px;
-                background: #475569;
-                border-radius: 5px;
-            }
-            QScrollBar::handle:vertical:hover { background: #64748b; }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0;
-            }
-            QToolTip {
-                color: #f8fafc;
-                background: #1f2937;
-                border: 1px solid #475569;
-                padding: 5px 8px;
-            }
-            """
-        )
+        self.setStyleSheet(BROWSER_STYLESHEET)
 
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("browserTabs")
@@ -1251,6 +302,8 @@ class BrowserWindow(QMainWindow):
                 return
             self.wireguard_proxy = None
         super().closeEvent(event)
+
+
 
     def _add_page_action(self, toolbar, label, action_type) -> None:
         icons = {
@@ -2178,7 +1231,6 @@ class BrowserWindow(QMainWindow):
                 f"Download failed: {download.interruptReasonString()}", 7000
             )
 
-
 def run_browser(
     proxy_router: ProxyRouter,
     proxy_url: str,
@@ -2190,19 +1242,7 @@ def run_browser(
     app.setApplicationName("Py Browser")
     app.setOrganizationName("PyBrowser")
     app.setStyle("Fusion")
-    palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window, QColor("#0b1120"))
-    palette.setColor(QPalette.ColorRole.WindowText, QColor("#e2e8f0"))
-    palette.setColor(QPalette.ColorRole.Base, QColor("#0b1220"))
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor("#111827"))
-    palette.setColor(QPalette.ColorRole.Text, QColor("#e2e8f0"))
-    palette.setColor(QPalette.ColorRole.Button, QColor("#1f2937"))
-    palette.setColor(QPalette.ColorRole.ButtonText, QColor("#e2e8f0"))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor("#3b82f6"))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
-    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor("#1f2937"))
-    palette.setColor(QPalette.ColorRole.ToolTipText, QColor("#f8fafc"))
-    app.setPalette(palette)
+    app.setPalette(create_browser_palette())
     window = BrowserWindow(
         proxy_router,
         proxy_url,

@@ -1,6 +1,6 @@
 import unittest
 
-from browser_ui import (
+from py_browser.browser_ui import (
     START_PAGE_URL,
     connection_error_html,
     start_page_html,

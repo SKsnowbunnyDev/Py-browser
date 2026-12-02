@@ -17,7 +17,11 @@ python -m pip install -r requirements.txt
 
 ```powershell
 python main.py
+python -m py_browser
 ```
+
+Application code is grouped in `py_browser/`, with automated tests in `tests/`.
+The root `main.py` remains as a launcher for existing commands.
 
 The browser starts in direct mode unless a proxy is saved. On a first run, it
 automatically uses `proxy.txt` if that file is beside `main.py`. To use a

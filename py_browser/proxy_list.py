@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from proxy import validate_proxy_url
+from .proxy import validate_proxy_url
 
 
 @dataclass(frozen=True)

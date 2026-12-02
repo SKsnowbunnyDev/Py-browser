@@ -1,6 +1,6 @@
 import unittest
 
-from proxy_list import parse_proxy_list
+from py_browser.proxy_list import parse_proxy_list
 
 
 class ParseProxyListTests(unittest.TestCase):

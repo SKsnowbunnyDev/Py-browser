@@ -9,9 +9,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from proxy import validate_proxy_url, validate_proxy_ip_override
-from proxy_list import ProxyProfile
-from socks5_bridge import Socks5AuthBridge
+from .proxy import validate_proxy_url, validate_proxy_ip_override
+from .proxy_list import ProxyProfile
+from .socks5_bridge import Socks5AuthBridge
 
 LOGGER = logging.getLogger(__name__)
 _HEADER_END = b"\r\n\r\n"
