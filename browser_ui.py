@@ -12,6 +12,7 @@ from PySide6.QtCore import (
     QObject,
     QRunnable,
     QSettings,
+    QSize,
     QStandardPaths,
     QThreadPool,
     QTimer,
@@ -39,6 +40,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QStyle,
     QTabWidget,
@@ -130,14 +132,17 @@ def start_page_html(
               body {{ margin: 0; min-height: 100vh; background: #0b1120;
                      color: #e2e8f0; font: 16px 'Segoe UI', sans-serif; }}
               main {{ width: min(900px, calc(100% - 40px)); margin: 0 auto;
-                      padding: 11vh 0 64px; }}
+                      padding: 9vh 0 64px; }}
               .brand {{ color: #a78bfa; font-size: 13px; font-weight: 700;
                         letter-spacing: .12em; text-transform: uppercase; }}
-              h1 {{ margin: 10px 0 8px; color: #f8fafc; font-size: 36px; }}
-              .welcome {{ margin: 0 0 30px; color: #94a3b8; }}
+              h1 {{ margin: 10px 0 8px; color: #f8fafc; font-size: clamp(32px, 5vw, 44px);
+                    letter-spacing: -.03em; }}
+              .welcome {{ margin: 0 0 30px; color: #94a3b8; font-size: 17px; }}
               form {{ display: flex; gap: 10px; padding: 8px;
                       background: #151f30; border: 1px solid #334155;
-                      border-radius: 16px; box-shadow: 0 12px 40px #02061766; }}
+                      border-radius: 16px; box-shadow: 0 16px 44px #02061788; }}
+              form:focus-within {{ border-color: #60a5fa;
+                                   box-shadow: 0 16px 44px #02061788, 0 0 0 3px #3b82f61a; }}
               input {{ flex: 1; min-width: 0; padding: 12px 14px; color: #f8fafc;
                        background: transparent; border: 0; outline: 0;
                        font: inherit; }}
@@ -249,12 +254,18 @@ class ProxySettingsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Proxy settings")
-        self.setMinimumWidth(440)
+        self.setMinimumWidth(520)
+        self.setObjectName("proxySettingsDialog")
         self.proxy_profiles: list[ProxyProfile] = []
         self.loaded_proxy_file_path = ""
         self.proxy_file_reloaded = False
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(10)
+        heading = QLabel("Connection")
+        heading.setObjectName("settingsHeading")
+        layout.addWidget(heading)
         layout.addWidget(QLabel("Browser proxy URL"))
         self.proxy_input = QLineEdit(proxy_url, self)
         self.proxy_input.setPlaceholderText(
@@ -548,27 +559,40 @@ class UrlResearchTab(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        layout = QVBoxLayout(self)
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        scroll_area = QScrollArea(self)
+        scroll_area.setObjectName("researchScrollArea")
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        content = QWidget()
+        scroll_area.setWidget(content)
+        outer_layout.addWidget(scroll_area)
+
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(32, 28, 32, 32)
         layout.setSpacing(16)
 
-        title = QLabel("Site research", self)
+        title = QLabel("Site research", content)
         title.setObjectName("researchTitle")
         layout.addWidget(title)
         description = QLabel(
             "Review passive DNS and registration data, then open public sources.",
-            self,
+            content,
         )
         description.setObjectName("researchDescription")
         layout.addWidget(description)
 
         search_row = QHBoxLayout()
-        self.target_input = QLineEdit(self)
+        self.target_input = QLineEdit(content)
         self.target_input.setClearButtonEnabled(True)
         self.target_input.setPlaceholderText("Enter a domain or website URL")
         self.target_input.returnPressed.connect(self.submit_research)
         search_row.addWidget(self.target_input, 1)
-        self.analyze_button = QPushButton("Analyze", self)
+        self.analyze_button = QPushButton("Analyze", content)
         self.analyze_button.setObjectName("researchPrimary")
         self.analyze_button.clicked.connect(self.submit_research)
         search_row.addWidget(self.analyze_button)
@@ -578,13 +602,13 @@ class UrlResearchTab(QWidget):
             "Lookups run only when you click Analyze. DNS uses this device's "
             "resolver; RDAP uses the browser's proxy route. Public source links "
             "open as regular browser tabs.",
-            self,
+            content,
         )
         privacy_note.setObjectName("researchNote")
         privacy_note.setWordWrap(True)
         layout.addWidget(privacy_note)
 
-        card = QFrame(self)
+        card = QFrame(content)
         card.setObjectName("researchCard")
         card_layout = QGridLayout(card)
         card_layout.setContentsMargins(20, 18, 20, 18)
@@ -612,20 +636,20 @@ class UrlResearchTab(QWidget):
             self.result_values[key] = value_label
         layout.addWidget(card)
 
-        self.status_label = QLabel("", self)
+        self.status_label = QLabel("", content)
         self.status_label.setObjectName("researchStatus")
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
-        sources_title = QLabel("Open public sources", self)
+        sources_title = QLabel("Open public sources", content)
         sources_title.setObjectName("researchSectionTitle")
         layout.addWidget(sources_title)
         self.source_urls: dict[str, str] = {}
         sources_row = QHBoxLayout()
         self.source_buttons: dict[str, QPushButton] = {}
         for name in ("VirusTotal", "crt.sh", "urlscan.io"):
-            button = QPushButton(name, self)
+            button = QPushButton(name, content)
             button.setToolTip(f"Open {name} in a new browser tab")
             button.clicked.connect(
                 lambda checked=False, source=name: self.open_source(source)
@@ -633,7 +657,7 @@ class UrlResearchTab(QWidget):
             sources_row.addWidget(button)
             self.source_buttons[name] = button
         sources_row.addStretch(1)
-        self.sources_container = QWidget(self)
+        self.sources_container = QWidget(content)
         self.sources_container.setLayout(sources_row)
         self.sources_container.hide()
         layout.addWidget(self.sources_container)
@@ -772,6 +796,15 @@ class BrowserWindow(QMainWindow):
                 font-family: "Segoe UI";
                 font-size: 10pt;
             }
+            QDialog#proxySettingsDialog {
+                background: #101827;
+            }
+            QLabel#settingsHeading {
+                color: #f8fafc;
+                font-size: 18pt;
+                font-weight: 650;
+                margin-bottom: 4px;
+            }
             QMenuBar, QToolBar, QStatusBar, QDockWidget {
                 background: #111827;
                 color: #e2e8f0;
@@ -796,18 +829,42 @@ class BrowserWindow(QMainWindow):
             QMenu::item { color: #e2e8f0; padding: 8px 28px 8px 14px; }
             QToolBar {
                 border: 0;
-                spacing: 8px;
-                padding: 8px;
+                spacing: 6px;
+                padding: 7px 10px;
+            }
+            QToolBar#navigationToolbar {
+                min-height: 54px;
+                border-bottom: 1px solid #263449;
+            }
+            QToolBar#bookmarksToolbar {
+                min-height: 34px;
+                border-bottom: 1px solid #263449;
             }
             QToolButton {
                 color: #cbd5e1;
                 background: transparent;
-                padding: 8px 10px;
-                border: 0;
+                padding: 7px 9px;
+                border: 1px solid transparent;
                 border-radius: 8px;
             }
             QToolButton:hover { background: #23314a; color: #f8fafc; }
             QToolButton:pressed { background: #1d4ed8; color: #ffffff; }
+            QToolButton:disabled { color: #64748b; }
+            QToolButton#newTabButton {
+                background: #1b273a;
+                border: 1px solid #334155;
+                font-size: 14pt;
+                font-weight: 600;
+                min-width: 34px;
+                max-width: 34px;
+                min-height: 34px;
+                max-height: 34px;
+                padding: 0;
+            }
+            QToolButton#newTabButton:hover {
+                background: #263b5d;
+                border-color: #60a5fa;
+            }
             QLineEdit, QComboBox, QPlainTextEdit {
                 color: #e2e8f0;
                 background: #0b1220;
@@ -818,6 +875,18 @@ class BrowserWindow(QMainWindow):
                 padding: 8px 11px;
             }
             QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {
+                border: 1px solid #60a5fa;
+            }
+            QLineEdit#addressBar {
+                min-height: 34px;
+                background: #151f30;
+                border: 1px solid #334155;
+                border-radius: 11px;
+                padding: 7px 12px;
+                font-size: 11pt;
+            }
+            QLineEdit#addressBar:focus {
+                background: #19253a;
                 border: 1px solid #60a5fa;
             }
             QLineEdit:disabled { color: #64748b; background: #111827; }
@@ -918,7 +987,24 @@ class BrowserWindow(QMainWindow):
                 background: #0b1120;
                 border-bottom: 2px solid #60a5fa;
             }
+            QTabBar::close-button {
+                width: 14px;
+                height: 14px;
+                subcontrol-position: right;
+                margin: 0 4px 0 8px;
+                border-radius: 7px;
+            }
+            QTabBar::close-button:hover {
+                background: #475569;
+            }
             QLabel { color: #cbd5e1; }
+            QLabel#proxyStatus {
+                color: #94a3b8;
+                background: #111827;
+                border: 1px solid #263449;
+                border-radius: 8px;
+                padding: 4px 8px;
+            }
             QPushButton {
                 color: #e2e8f0;
                 background: #1f2937;
@@ -966,6 +1052,7 @@ class BrowserWindow(QMainWindow):
         )
 
         self.tabs = QTabWidget(self)
+        self.tabs.setObjectName("browserTabs")
         self.tabs.setDocumentMode(True)
         self.tabs.setMovable(True)
         self.tabs.setTabsClosable(True)
@@ -977,13 +1064,16 @@ class BrowserWindow(QMainWindow):
         self.tabs.currentChanged.connect(self.update_address_bar)
         self.setCentralWidget(self.tabs)
         new_tab_button = QToolButton(self)
+        new_tab_button.setObjectName("newTabButton")
         new_tab_button.setText("+")
         new_tab_button.setToolTip("New tab")
         new_tab_button.clicked.connect(lambda: self.add_tab(START_PAGE_URL))
         self.tabs.setCornerWidget(new_tab_button, Qt.Corner.TopRightCorner)
 
         toolbar = QToolBar("Navigation", self)
+        toolbar.setObjectName("navigationToolbar")
         toolbar.setMovable(False)
+        toolbar.setIconSize(QSize(18, 18))
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.addToolBar(toolbar)
         self._add_page_action(toolbar, "Back", QWebEnginePage.WebAction.Back)
@@ -998,6 +1088,7 @@ class BrowserWindow(QMainWindow):
         )
 
         self.address_bar = QLineEdit(self)
+        self.address_bar.setObjectName("addressBar")
         self.address_bar.setClearButtonEnabled(True)
         self.address_bar.setMinimumWidth(300)
         self.address_bar.setSizePolicy(
@@ -1076,6 +1167,7 @@ class BrowserWindow(QMainWindow):
         view_menu.addAction(self.library_dock.toggleViewAction())
 
         self.bookmarks_toolbar = QToolBar("Bookmarks", self)
+        self.bookmarks_toolbar.setObjectName("bookmarksToolbar")
         self.bookmarks_toolbar.setMovable(False)
         self.addToolBar(self.bookmarks_toolbar)
 
@@ -1097,6 +1189,7 @@ class BrowserWindow(QMainWindow):
         )
 
         self.status_label = QLabel(self.proxy_status_text(), self)
+        self.status_label.setObjectName("proxyStatus")
         self.statusBar().addPermanentWidget(self.status_label)
         self.progress = QProgressBar(self)
         self.progress.setMaximumWidth(110)
@@ -1917,12 +2010,14 @@ class BrowserWindow(QMainWindow):
 
     def refresh_bookmarks_toolbar(self) -> None:
         self.bookmarks_toolbar.clear()
-        for bookmark in self.load_entries("bookmarks")[:8]:
+        bookmarks = self.load_entries("bookmarks")
+        for bookmark in bookmarks[:8]:
             self._add_action(
                 self.bookmarks_toolbar,
                 bookmark["title"][:24] or bookmark["url"],
                 lambda target=bookmark["url"]: self.add_tab(target),
             )
+        self.bookmarks_toolbar.setVisible(bool(bookmarks))
 
     def populate_bookmarks_menu(self) -> None:
         self.bookmarks_menu.clear()

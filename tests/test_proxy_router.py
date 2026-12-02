@@ -6,7 +6,14 @@ import unittest
 from unittest.mock import patch
 
 from proxy_list import ProxyProfile
-from proxy_router import ProxyRouter, check_proxy, find_working_proxy
+from proxy_router import (
+    ProxyRouter,
+    _ClientDisconnected,
+    _read_client_headers,
+    _relay,
+    check_proxy,
+    find_working_proxy,
+)
 
 
 def receive_exact(connection: socket.socket, length: int) -> bytes:
@@ -128,6 +135,31 @@ def start_server(server: socketserver.ThreadingTCPServer) -> threading.Thread:
 
 
 class ProxyRouterTests(unittest.TestCase):
+    def test_client_abort_while_sending_headers_is_a_disconnect(self) -> None:
+        client, peer = socket.socketpair()
+        client.close()
+        try:
+            with self.assertRaises(_ClientDisconnected):
+                _read_client_headers(client)
+        finally:
+            peer.close()
+
+    def test_client_abort_during_relay_is_a_disconnect(self) -> None:
+        client, peer = socket.socketpair()
+        upstream, upstream_peer = socket.socketpair()
+        client.close()
+        try:
+            with patch(
+                "proxy_router.select.select",
+                return_value=([client], [], []),
+            ):
+                with self.assertRaises(_ClientDisconnected):
+                    _relay(client, upstream)
+        finally:
+            peer.close()
+            upstream.close()
+            upstream_peer.close()
+
     def test_blocked_router_does_not_fall_back_to_direct(self) -> None:
         router = ProxyRouter(blocked=True)
         port = int(router.local_proxy_url.rsplit(":", 1)[1])
