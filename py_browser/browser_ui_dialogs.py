@@ -1,5 +1,6 @@
 import os
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from .proxy_list import ProxyProfile, load_proxy_list
+
 
 class ProxySettingsDialog(QDialog):
     def __init__(
@@ -184,3 +186,144 @@ class ProxySettingsDialog(QDialog):
 
     def proxy_ip(self) -> str:
         return self.proxy_ip_input.text().strip()
+
+
+class WireGuardDialog(QDialog):
+    connect_requested = Signal(str, str)
+    disconnect_requested = Signal()
+
+    def __init__(
+        self,
+        config_path: str,
+        executable_path: str,
+        connected: bool,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("WireGuard")
+        self.setObjectName("wireGuardDialog")
+        self.setMinimumWidth(560)
+        self.connected = connected
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(12)
+
+        title = QLabel("WireGuard tunnel", self)
+        title.setObjectName("settingsHeading")
+        layout.addWidget(title)
+        description = QLabel(
+            "Route this browser through a WireGuard config using wireproxy. "
+            "This does not change Windows or other apps' network routes.",
+            self,
+        )
+        description.setWordWrap(True)
+        layout.addWidget(description)
+
+        self.status_label = QLabel(self)
+        self.status_label.setObjectName("wireGuardStatus")
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+
+        layout.addWidget(QLabel("WireGuard configuration", self))
+        config_row = QHBoxLayout()
+        self.config_input = QLineEdit(config_path, self)
+        self.config_input.setPlaceholderText("Select a standard .conf file")
+        config_row.addWidget(self.config_input, 1)
+        config_browse = QPushButton("Browse…", self)
+        config_browse.clicked.connect(self.browse_config)
+        config_row.addWidget(config_browse)
+        layout.addLayout(config_row)
+
+        layout.addWidget(QLabel("wireproxy executable", self))
+        executable_row = QHBoxLayout()
+        self.executable_input = QLineEdit(executable_path, self)
+        self.executable_input.setPlaceholderText("Select wireproxy.exe")
+        executable_row.addWidget(self.executable_input, 1)
+        executable_browse = QPushButton("Browse…", self)
+        executable_browse.clicked.connect(self.browse_executable)
+        executable_row.addWidget(executable_browse)
+        layout.addLayout(executable_row)
+
+        controls = QHBoxLayout()
+        controls.addStretch(1)
+        self.connect_button = QPushButton("Connect", self)
+        self.connect_button.setObjectName("researchPrimary")
+        self.connect_button.clicked.connect(self.request_connect)
+        controls.addWidget(self.connect_button)
+        self.disconnect_button = QPushButton("Disconnect", self)
+        self.disconnect_button.clicked.connect(self.disconnect_requested)
+        controls.addWidget(self.disconnect_button)
+        close_button = QPushButton("Close", self)
+        close_button.clicked.connect(self.reject)
+        controls.addWidget(close_button)
+        layout.addLayout(controls)
+
+        self.config_input.textChanged.connect(self.update_controls)
+        self.executable_input.textChanged.connect(self.update_controls)
+        self.set_connection_state(
+            connected,
+            "Connected — browser traffic only."
+            if connected
+            else "Disconnected. Connect to route browser traffic through this tunnel.",
+        )
+
+    def browse_config(self) -> None:
+        path, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            "Select WireGuard config",
+            self.config_input.text() or os.path.abspath("."),
+            "WireGuard configs (*.conf);;All files (*)",
+        )
+        if path:
+            self.config_input.setText(path)
+
+    def browse_executable(self) -> None:
+        path, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            "Locate wireproxy",
+            os.path.dirname(self.executable_input.text())
+            or os.path.dirname(self.config_input.text())
+            or os.path.abspath("."),
+            "wireproxy executable (wireproxy.exe);;All files (*)",
+        )
+        if path:
+            self.executable_input.setText(path)
+
+    def request_connect(self) -> None:
+        config_path = self.config_input.text().strip()
+        executable_path = self.executable_input.text().strip()
+        if not os.path.isfile(config_path):
+            self.set_status("Select an existing WireGuard .conf file.", "error")
+            return
+        if not os.path.isfile(executable_path):
+            self.set_status("Select an existing wireproxy executable.", "error")
+            return
+        self.set_status("Starting browser-only WireGuard tunnel…", "working")
+        self.connect_requested.emit(config_path, executable_path)
+
+    def update_controls(self) -> None:
+        self.connect_button.setEnabled(
+            not self.connected
+            and bool(self.config_input.text().strip())
+            and bool(self.executable_input.text().strip())
+        )
+        self.disconnect_button.setEnabled(self.connected)
+        self.config_input.setEnabled(not self.connected)
+        self.executable_input.setEnabled(not self.connected)
+
+    def set_status(self, message: str, state: str = "info") -> None:
+        colors = {
+            "connected": "#86efac",
+            "error": "#fca5a5",
+            "info": "#94a3b8",
+            "working": "#93c5fd",
+        }
+        color = colors.get(state, colors["info"])
+        self.status_label.setText(message)
+        self.status_label.setStyleSheet(f"color: {color};")
+
+    def set_connection_state(self, connected: bool, message: str) -> None:
+        self.connected = connected
+        self.update_controls()
+        self.set_status(message, "connected" if connected else "info")

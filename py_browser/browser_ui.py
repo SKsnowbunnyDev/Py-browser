@@ -1,6 +1,8 @@
+import csv
 import hashlib
 import os
 import queue
+import re
 import shutil
 import threading
 from datetime import datetime
@@ -36,7 +38,12 @@ from PySide6.QtWidgets import (
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
-from .browser_ui_dialogs import ProxySettingsDialog
+from .browser_ui_dialogs import ProxySettingsDialog, WireGuardDialog
+from .history_store import (
+    HISTORY_CSV_PATH,
+    load_history_csv,
+    save_history_csv,
+)
 from .browser_ui_pages import (
     HOME_URL,
     BrowserPage,
@@ -65,6 +72,7 @@ __all__ = [
     "HistoryTab",
     "LibrarySidebar",
     "ProxySettingsDialog",
+    "WireGuardDialog",
     "UrlResearchTab",
     "UrlResearchResult",
     "HOME_URL",
@@ -95,8 +103,10 @@ class BrowserWindow(QMainWindow):
         self.proxy_list_index = proxy_list_index
         self.proxy_router = proxy_router
         self.wireguard_proxy: WireGuardProxy | None = None
+        self.wireguard_dialog: WireGuardDialog | None = None
         self.proxy_route_blocked = bool(proxy_list_path)
         self.settings = QSettings("PyBrowser", "PyBrowser")
+        self.history_storage_error = False
 
         self.setWindowTitle("Py Browser")
         self.resize(1280, 820)
@@ -185,9 +195,10 @@ class BrowserWindow(QMainWindow):
         self.wireguard_action = self._add_action(
             toolbar,
             "WireGuard",
-            self.toggle_wireguard,
+            self.open_wireguard_dialog,
             QStyle.StandardPixmap.SP_ComputerIcon,
         )
+        self.wireguard_action.setToolTip("Configure the browser-only WireGuard tunnel")
         self._add_action(
             toolbar,
             "Proxy",
@@ -249,6 +260,11 @@ class BrowserWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.progress)
 
         self.profile = QWebEngineProfile.defaultProfile()
+        # Some sites reject QtWebEngine's product token despite its Chromium base.
+        user_agent = self.profile.httpUserAgent()
+        self.profile.setHttpUserAgent(
+            re.sub(r"\s+QtWebEngine/\S+", "", user_agent, count=1)
+        )
         self.profile.downloadRequested.connect(self.handle_download)
         self.requested_urls: dict[QWebEngineView, str] = {}
         self.failed_urls: dict[QWebEngineView, str] = {}
@@ -789,35 +805,28 @@ class BrowserWindow(QMainWindow):
         self.proxy_scan_in_progress = False
         self.proxy_scan_pending_profiles = None
 
-    def toggle_wireguard(self) -> None:
-        if self.wireguard_proxy is not None:
-            self.disconnect_wireguard()
-            return
-
+    def open_wireguard_dialog(self) -> None:
         config_path = str(self.settings.value("wireguard_config_path", ""))
-        if not os.path.isfile(config_path):
-            config_path, _selected_filter = QFileDialog.getOpenFileName(
-                self,
-                "Select WireGuard config",
-                os.path.dirname(config_path) or os.path.abspath("."),
-                "WireGuard configs (*.conf);;All files (*)",
-            )
-        if not config_path:
-            return
-
         executable_path = str(self.settings.value("wireproxy_path", ""))
         if not executable_path:
             executable_path = shutil.which("wireproxy") or ""
-        if not executable_path or not os.path.isfile(executable_path):
-            executable_path, _selected_filter = QFileDialog.getOpenFileName(
-                self,
-                "Locate wireproxy",
-                os.path.dirname(config_path),
-                "wireproxy executable (wireproxy.exe);;All files (*)",
-            )
-        if not executable_path:
-            return
+        dialog = WireGuardDialog(
+            config_path,
+            executable_path,
+            self.wireguard_proxy is not None,
+            self,
+        )
+        self.wireguard_dialog = dialog
+        dialog.connect_requested.connect(self.connect_wireguard)
+        dialog.disconnect_requested.connect(self.disconnect_wireguard)
+        try:
+            dialog.exec()
+        finally:
+            self.wireguard_dialog = None
 
+    def connect_wireguard(self, config_path: str, executable_path: str) -> None:
+        if self.wireguard_proxy is not None:
+            return
         helper = WireGuardProxy(executable_path, config_path)
         self._stop_proxy_scan()
         try:
@@ -837,6 +846,10 @@ class BrowserWindow(QMainWindow):
                 self.proxy_route_blocked = True
                 self.start_proxy_scan()
             self.append_proxy_log(f"Could not start WireGuard: {exc}")
+            if self.wireguard_dialog is not None:
+                self.wireguard_dialog.set_status(
+                    f"Could not connect: {exc}", "error"
+                )
             QMessageBox.warning(self, "Could not start WireGuard", str(exc))
             return
 
@@ -844,9 +857,13 @@ class BrowserWindow(QMainWindow):
         self.proxy_route_blocked = False
         self.settings.setValue("wireguard_config_path", config_path)
         self.settings.setValue("wireproxy_path", executable_path)
-        self.wireguard_action.setText("Disconnect VPN")
         self.wireguard_monitor.start()
         self.status_label.setText(self.proxy_status_text())
+        if self.wireguard_dialog is not None:
+            self.wireguard_dialog.set_connection_state(
+                True,
+                "wireproxy is running. Browser traffic uses its local SOCKS5 listener.",
+            )
         self.append_proxy_log(
             "WireGuard userspace tunnel started; browser traffic uses its local SOCKS5 proxy."
         )
@@ -860,7 +877,12 @@ class BrowserWindow(QMainWindow):
         try:
             helper.close()
         except (OSError, RuntimeError) as exc:
+            self.wireguard_monitor.start()
             self.append_proxy_log(f"Could not stop WireGuard helper: {exc}")
+            if self.wireguard_dialog is not None:
+                self.wireguard_dialog.set_status(
+                    f"Could not disconnect: {exc}", "error"
+                )
             QMessageBox.warning(self, "Could not stop WireGuard", str(exc))
             return
 
@@ -880,13 +902,21 @@ class BrowserWindow(QMainWindow):
         except (OSError, ValueError) as exc:
             self.proxy_router.set_blocked()
             self.proxy_route_blocked = True
-            self.wireguard_action.setText("WireGuard")
             self.status_label.setText("Proxy route could not be restored")
+            if self.wireguard_dialog is not None:
+                message = (
+                    "Disconnected, but the browser proxy route could not be restored."
+                )
+                self.wireguard_dialog.set_connection_state(False, message)
+                self.wireguard_dialog.set_status(message, "error")
             QMessageBox.warning(self, "Could not restore proxy", str(exc))
             return
 
-        self.wireguard_action.setText("WireGuard")
         self.status_label.setText(self.proxy_status_text())
+        if self.wireguard_dialog is not None:
+            self.wireguard_dialog.set_connection_state(
+                False, "Disconnected. The browser proxy configuration was restored."
+            )
         self.append_proxy_log("WireGuard disconnected.")
         self.reload_tabs()
         if self.proxy_list_path:
@@ -906,6 +936,11 @@ class BrowserWindow(QMainWindow):
             f"wireproxy exited with code {exit_code}; browser traffic remains "
             "routed through the local proxy and will not fall back to direct."
         )
+        if self.wireguard_dialog is not None:
+            self.wireguard_dialog.set_status(
+                f"wireproxy exited with code {exit_code}; browser traffic may be unavailable.",
+                "error",
+            )
 
     def show_proxy_settings(self) -> None:
         if self.wireguard_proxy is not None:
@@ -1010,6 +1045,39 @@ class BrowserWindow(QMainWindow):
                     view.setUrl(requested)
 
     def load_entries(self, name: str) -> list[dict[str, str]]:
+        if name != "history":
+            return self._load_settings_entries(name)
+
+        if HISTORY_CSV_PATH.exists():
+            try:
+                entries = load_history_csv()
+            except (OSError, UnicodeError, csv.Error, ValueError) as exc:
+                self.history_storage_error = True
+                self.statusBar().showMessage(
+                    f"Could not load browser history from {HISTORY_CSV_PATH}: {exc}",
+                    10000,
+                )
+                return []
+            self.history_storage_error = False
+            return entries
+
+        entries = self._load_settings_entries(name)
+        if entries:
+            try:
+                save_history_csv(entries)
+            except (OSError, UnicodeError, csv.Error, ValueError) as exc:
+                self.history_storage_error = True
+                self.statusBar().showMessage(
+                    f"Could not migrate browser history to {HISTORY_CSV_PATH}: {exc}",
+                    10000,
+                )
+                return entries
+            self.settings.remove(name)
+            self.settings.sync()
+        self.history_storage_error = False
+        return entries
+
+    def _load_settings_entries(self, name: str) -> list[dict[str, str]]:
         count = self.settings.beginReadArray(name)
         entries = []
         for index in range(count):
@@ -1024,6 +1092,21 @@ class BrowserWindow(QMainWindow):
         return entries
 
     def save_entries(self, name: str, entries: list[dict[str, str]]) -> None:
+        if name == "history":
+            try:
+                save_history_csv(entries)
+            except (OSError, UnicodeError, csv.Error, ValueError) as exc:
+                self.history_storage_error = True
+                self.statusBar().showMessage(
+                    f"Could not save browser history to {HISTORY_CSV_PATH}: {exc}",
+                    10000,
+                )
+                return
+            self.history_storage_error = False
+            self.settings.remove(name)
+            self.settings.sync()
+            return
+
         self.settings.beginWriteArray(name, len(entries))
         for index, entry in enumerate(entries):
             self.settings.setArrayIndex(index)
@@ -1034,6 +1117,8 @@ class BrowserWindow(QMainWindow):
 
     def record_visit(self, url: str, title: str) -> None:
         history = self.load_entries("history")
+        if self.history_storage_error:
+            return
         if history and history[0]["url"] == url:
             history[0]["title"] = title or url
         else:

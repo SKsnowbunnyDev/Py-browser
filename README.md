@@ -113,9 +113,11 @@ certificate checks are not disabled.
 The **WireGuard** toolbar button can route the browser through a WireGuard
 configuration using the separately installed
 [wireproxy](https://github.com/windtf/wireproxy) userspace helper. Install
-wireproxy yourself and make it available on `PATH`, or select its executable
-when prompted. Select a standard WireGuard `.conf` file to connect; use the
-button again to disconnect.
+wireproxy yourself and make it available on `PATH`, or browse to its
+executable in the WireGuard dialog. Select a standard WireGuard `.conf` file
+there and choose **Connect**; the selected paths are saved in your user
+settings after a successful connection. Use **Disconnect** in the dialog to
+restore the browser's configured proxy route.
 
 Py Browser creates a temporary copy of the selected config with a SOCKS5
 listener bound to `127.0.0.1`, then removes that copy when disconnecting or
@@ -134,7 +136,10 @@ routing, include the appropriate default routes (for example,
 `0.0.0.0/0` and `::/0`). The existing QUIC/WebRTC safeguards still apply.
 
 Bookmarks, browsing history, and proxy settings are stored with Qt's per-user
-application settings. Use the **History** tab's **Clear history** button and
+application settings. Browsing history is saved in `history\history.csv`;
+existing saved history is migrated there the first time the browser runs after
+this change. The CSV is ignored by Git because it contains personal browsing
+data. Use the **History** tab's **Clear history** button and
 **Bookmarks → Clear bookmarks** to remove those lists. Use **View → Library**
 or the toolbar's **Library** button to show the bookmark/history sidebar.
 
