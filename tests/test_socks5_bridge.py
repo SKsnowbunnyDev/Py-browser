@@ -3,8 +3,8 @@ import socketserver
 import threading
 import unittest
 
-from proxy_list import ProxyProfile
-from socks5_bridge import Socks5AuthBridge
+from py_browser.proxy_list import ProxyProfile
+from py_browser.socks5_bridge import Socks5AuthBridge
 
 
 def receive_exact(connection: socket.socket, length: int) -> bytes:

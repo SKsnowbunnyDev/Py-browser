@@ -9,9 +9,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from proxy import validate_proxy_url, validate_proxy_ip_override
-from proxy_list import ProxyProfile
-from socks5_bridge import Socks5AuthBridge
+from .proxy import validate_proxy_url, validate_proxy_ip_override
+from .proxy_list import ProxyProfile
+from .socks5_bridge import Socks5AuthBridge
 
 LOGGER = logging.getLogger(__name__)
 _HEADER_END = b"\r\n\r\n"
@@ -50,21 +50,50 @@ def _read_headers(connection: socket.socket) -> tuple[bytes, bytes]:
     return bytes(data[:end]), bytes(data[end:])
 
 
-def _relay(first: socket.socket, second: socket.socket) -> None:
+class _ClientDisconnected(Exception):
+    pass
+
+
+def _read_client_headers(client: socket.socket) -> tuple[bytes, bytes]:
+    try:
+        return _read_headers(client)
+    except (EOFError, OSError) as exc:
+        raise _ClientDisconnected(str(exc)) from exc
+
+
+def _send_to_client(client: socket.socket, response: bytes) -> None:
+    try:
+        client.sendall(response)
+    except OSError as exc:
+        raise _ClientDisconnected(str(exc)) from exc
+
+
+def _relay(client: socket.socket, upstream: socket.socket) -> None:
     while True:
         readable, _, exceptional = select.select(
-            (first, second),
+            (client, upstream),
             (),
-            (first, second),
+            (client, upstream),
             60,
         )
         if exceptional:
             return
         for source in readable:
-            data = source.recv(65536)
+            try:
+                data = source.recv(65536)
+            except OSError as exc:
+                if source is client:
+                    raise _ClientDisconnected(str(exc)) from exc
+                raise
             if not data:
                 return
-            (second if source is first else first).sendall(data)
+            destination = upstream if source is client else client
+            try:
+                destination.sendall(data)
+            except OSError as exc:
+                if destination is client:
+                    raise _ClientDisconnected(str(exc)) from exc
+                raise
 
 
 def _proxy_authorization(profile: ProxyProfile) -> bytes | None:
@@ -273,7 +302,7 @@ class _ProxyRequestHandler(socketserver.BaseRequestHandler):
         client.settimeout(15)
         upstream = None
         try:
-            header_block, extra = _read_headers(client)
+            header_block, extra = _read_client_headers(client)
             request_line = header_block.split(b"\r\n", 1)[0].decode("iso-8859-1")
             request_parts = request_line.split(" ", 2)
             if len(request_parts) != 3:
@@ -330,6 +359,8 @@ class _ProxyRequestHandler(socketserver.BaseRequestHandler):
                 )
                 upstream.sendall(outgoing + extra)
             _relay(client, upstream)
+        except _ClientDisconnected:
+            pass
         except (EOFError, OSError, UnicodeError, ValueError) as exc:
             server = self.server
             server_is_closing = (
@@ -380,7 +411,7 @@ class _ProxyRequestHandler(socketserver.BaseRequestHandler):
             upstream.close()
 
     def _respond(self, client: socket.socket, response: bytes) -> None:
-        client.sendall(response)
+        _send_to_client(client, response)
 
 class _ProxyServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True

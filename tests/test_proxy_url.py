@@ -1,6 +1,6 @@
 import unittest
 
-from proxy import (
+from py_browser.proxy import (
     validate_proxy_ip_override,
     validate_proxy_url,
 )

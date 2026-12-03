@@ -1,8 +1,9 @@
 # Py Browser
 
 A lightweight desktop browser built with Python and Qt WebEngine. The interface
-includes tabs, search/address navigation, bookmarks, browsing history, downloads,
-and a proxy settings dialog.
+includes a custom start page, icon-led navigation, movable tabs, a bookmarks and
+history library, downloads, proxy settings, and optional browser-only WireGuard
+routing.
 
 ## Install
 
@@ -16,7 +17,11 @@ python -m pip install -r requirements.txt
 
 ```powershell
 python main.py
+python -m py_browser
 ```
+
+Application code is grouped in `py_browser/`, with automated tests in `tests/`.
+The root `main.py` remains as a launcher for existing commands.
 
 The browser starts in direct mode unless a proxy is saved. On a first run, it
 automatically uses `proxy.txt` if that file is beside `main.py`. To use a
@@ -108,9 +113,11 @@ certificate checks are not disabled.
 The **WireGuard** toolbar button can route the browser through a WireGuard
 configuration using the separately installed
 [wireproxy](https://github.com/windtf/wireproxy) userspace helper. Install
-wireproxy yourself and make it available on `PATH`, or select its executable
-when prompted. Select a standard WireGuard `.conf` file to connect; use the
-button again to disconnect.
+wireproxy yourself and make it available on `PATH`, or browse to its
+executable in the WireGuard dialog. Select a standard WireGuard `.conf` file
+there and choose **Connect**; the selected paths are saved in your user
+settings after a successful connection. Use **Disconnect** in the dialog to
+restore the browser's configured proxy route.
 
 Py Browser creates a temporary copy of the selected config with a SOCKS5
 listener bound to `127.0.0.1`, then removes that copy when disconnecting or
@@ -129,8 +136,12 @@ routing, include the appropriate default routes (for example,
 `0.0.0.0/0` and `::/0`). The existing QUIC/WebRTC safeguards still apply.
 
 Bookmarks, browsing history, and proxy settings are stored with Qt's per-user
-application settings. Use **History → Clear history** and **Bookmarks → Clear
-bookmarks** to remove those lists.
+application settings. Browsing history is saved in `history\history.csv`;
+existing saved history is migrated there the first time the browser runs after
+this change. The CSV is ignored by Git because it contains personal browsing
+data. Use the **History** tab's **Clear history** button and
+**Bookmarks → Clear bookmarks** to remove those lists. Use **View → Library**
+or the toolbar's **Library** button to show the bookmark/history sidebar.
 
 ## Tests
 

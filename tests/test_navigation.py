@@ -1,11 +1,16 @@
 import unittest
 
-from browser_ui import HOME_URL, connection_error_html, target_for_input
+from py_browser.browser_ui import (
+    START_PAGE_URL,
+    connection_error_html,
+    start_page_html,
+    target_for_input,
+)
 
 
 class TargetForInputTests(unittest.TestCase):
     def test_empty_input_opens_home_page(self) -> None:
-        self.assertEqual(target_for_input("  "), HOME_URL)
+        self.assertEqual(target_for_input("  "), START_PAGE_URL)
 
     def test_search_terms_are_encoded(self) -> None:
         self.assertEqual(
@@ -18,6 +23,22 @@ class TargetForInputTests(unittest.TestCase):
 
     def test_explicit_scheme_is_preserved(self) -> None:
         self.assertEqual(target_for_input("http://example.com"), "http://example.com")
+
+    def test_start_page_escapes_titles_and_omits_non_web_shortcuts(self) -> None:
+        page = start_page_html(
+            [
+                {
+                    "title": "<script>alert(1)</script>",
+                    "url": "https://example.com/?a=1&b=2",
+                },
+                {"title": "Unsafe", "url": "javascript:alert(1)"},
+            ],
+            [],
+        )
+
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
+        self.assertIn("https://example.com/?a=1&amp;b=2", page)
+        self.assertNotIn("javascript:", page)
 
     def test_proxy_error_page_explains_proxy_and_escapes_url(self) -> None:
         page = connection_error_html("https://example.com/?q=<bad>", True)

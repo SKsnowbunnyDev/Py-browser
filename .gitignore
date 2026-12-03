@@ -5,3 +5,4 @@ __pycache__/
 /vpnbook-wg_*.conf
 /proxy.txt
 /wg-congs
+/history/
