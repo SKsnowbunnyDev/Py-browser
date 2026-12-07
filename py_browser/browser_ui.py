@@ -57,6 +57,7 @@ from .browser_ui_pages import (
     _start_page_cards,
     connection_error_html,
     start_page_html,
+    target_for_image_search,
     target_for_input,
 )
 from .browser_ui_theme import BROWSER_STYLESHEET, create_browser_palette
@@ -83,6 +84,7 @@ __all__ = [
     "connection_error_html",
     "run_browser",
     "start_page_html",
+    "target_for_image_search",
     "target_for_input",
 ]
 
@@ -166,6 +168,12 @@ class BrowserWindow(QMainWindow):
             "Go",
             self.navigate,
             QStyle.StandardPixmap.SP_ArrowForward,
+        )
+        self._add_action(
+            toolbar,
+            "Images",
+            self.search_images,
+            QStyle.StandardPixmap.SP_DesktopIcon,
         )
         self._add_action(
             toolbar,
@@ -476,6 +484,14 @@ class BrowserWindow(QMainWindow):
             self.navigate_to(target_for_input(self.address_bar.text()))
         elif self.tabs.currentWidget() in (self.history_tab, self.research_tab):
             self.add_tab(target_for_input(self.address_bar.text()))
+
+    def search_images(self) -> None:
+        view = self.current_view()
+        target = target_for_image_search(self.address_bar.text())
+        if view is not None:
+            self.navigate_to(target)
+        elif self.tabs.currentWidget() in (self.history_tab, self.research_tab):
+            self.add_tab(target)
 
     def navigate_to(self, target: str) -> None:
         view = self.current_view()

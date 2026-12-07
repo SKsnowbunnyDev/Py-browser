@@ -45,6 +45,16 @@ def target_for_input(text: str) -> str:
     return f"https://{value}"
 
 
+def target_for_image_search(text: str) -> str:
+    value = text.strip()
+    if not value:
+        return "https://duckduckgo.com/?ia=images&iax=images"
+    return (
+        "https://duckduckgo.com/"
+        f"?q={quote(value)}&ia=images&iax=images"
+    )
+
+
 def _start_page_cards(
     entries: list[dict[str, str]],
     empty_message: str,
@@ -113,6 +123,9 @@ def start_page_html(
                         border: 0; border-radius: 10px; font: inherit;
                         font-weight: 700; cursor: pointer; }}
               button:hover {{ background: #c4b5fd; }}
+              .search-actions {{ display: flex; gap: 8px; }}
+              .image-search {{ color: #e2e8f0; background: #334155; }}
+              .image-search:hover {{ background: #475569; }}
               section {{ margin-top: 38px; }}
               h2 {{ margin: 0 0 14px; color: #cbd5e1; font-size: 15px;
                     font-weight: 650; }}
@@ -138,7 +151,11 @@ def start_page_html(
             <form action="{HOME_URL}/" method="get">
               <input name="q" type="search" placeholder="Search or enter an address"
                      aria-label="Search the web" autofocus>
-              <button type="submit">Search</button>
+              <div class="search-actions">
+                <button type="submit" name="ia" value="web">Search</button>
+                <button class="image-search" type="submit" name="ia" value="images"
+                        aria-label="Search images">Images</button>
+              </div>
             </form>
             <section><h2>Shortcuts</h2><div class="grid">{shortcut_cards}</div></section>
             <section><h2>Recently visited</h2><div class="grid">{recent_cards}</div></section>

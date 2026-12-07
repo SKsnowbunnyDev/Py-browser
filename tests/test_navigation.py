@@ -4,6 +4,7 @@ from py_browser.browser_ui import (
     START_PAGE_URL,
     connection_error_html,
     start_page_html,
+    target_for_image_search,
     target_for_input,
 )
 
@@ -24,6 +25,18 @@ class TargetForInputTests(unittest.TestCase):
     def test_explicit_scheme_is_preserved(self) -> None:
         self.assertEqual(target_for_input("http://example.com"), "http://example.com")
 
+    def test_image_search_terms_are_encoded(self) -> None:
+        self.assertEqual(
+            target_for_image_search("cats and dogs"),
+            "https://duckduckgo.com/?q=cats%20and%20dogs&ia=images&iax=images",
+        )
+
+    def test_empty_image_search_opens_image_search(self) -> None:
+        self.assertEqual(
+            target_for_image_search(" "),
+            "https://duckduckgo.com/?ia=images&iax=images",
+        )
+
     def test_start_page_escapes_titles_and_omits_non_web_shortcuts(self) -> None:
         page = start_page_html(
             [
@@ -39,6 +52,11 @@ class TargetForInputTests(unittest.TestCase):
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
         self.assertIn("https://example.com/?a=1&amp;b=2", page)
         self.assertNotIn("javascript:", page)
+
+    def test_start_page_includes_image_search_option(self) -> None:
+        page = start_page_html([], [])
+        self.assertIn('aria-label="Search images"', page)
+        self.assertIn('name="ia" value="images"', page)
 
     def test_proxy_error_page_explains_proxy_and_escapes_url(self) -> None:
         page = connection_error_html("https://example.com/?q=<bad>", True)
