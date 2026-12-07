@@ -382,7 +382,7 @@ class BrowserWindow(QMainWindow):
         page = BrowserPage(
             self.profile,
             view,
-            lambda: self.add_tab("about:blank"),
+            lambda url="about:blank": self.add_tab(url),
         )
         view.setPage(page)
         is_start_page = url == START_PAGE_URL

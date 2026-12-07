@@ -176,6 +176,29 @@ class ProxyRouterTests(unittest.TestCase):
             client.close()
             router.close()
 
+    def test_proxy_failure_log_includes_destination_host(self) -> None:
+        profile = ProxyProfile("socks5://127.0.0.1:1080", None, None, 0)
+        router = ProxyRouter(profile)
+        port = int(router.local_proxy_url.rsplit(":", 1)[1])
+        client = socket.create_connection(("127.0.0.1", port), timeout=3)
+        client.settimeout(3)
+
+        try:
+            with self.assertLogs("py_browser.proxy_router", level="WARNING") as logs:
+                with patch(
+                    "py_browser.proxy_router._open_socks_connection",
+                    side_effect=OSError("test connection failure"),
+                ):
+                    client.sendall(
+                        b"CONNECT media.sndcdn.com:443 HTTP/1.1\r\n"
+                        b"Host: media.sndcdn.com:443\r\n\r\n"
+                    )
+                    self.assertEqual(client.recv(1), b"")
+            self.assertIn("media.sndcdn.com", logs.output[0])
+        finally:
+            client.close()
+            router.close()
+
     def test_selects_first_working_profile_in_list_order(self) -> None:
         profiles = [
             ProxyProfile(f"http://proxy{index}.example:8080", None, None, index + 1)

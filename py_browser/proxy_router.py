@@ -301,6 +301,7 @@ class _ProxyRequestHandler(socketserver.BaseRequestHandler):
         client = self.request
         client.settimeout(15)
         upstream = None
+        destination_host = "unknown destination"
         try:
             header_block, extra = _read_client_headers(client)
             request_line = header_block.split(b"\r\n", 1)[0].decode("iso-8859-1")
@@ -321,6 +322,7 @@ class _ProxyRequestHandler(socketserver.BaseRequestHandler):
             )
             if method.upper() == "CONNECT":
                 host, port = _parse_connect_target(target)
+                destination_host = host
                 if route.profile is None or scheme == "socks5":
                     upstream = _open_socks_connection(route, host, port)
                     self._respond(client, b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -332,6 +334,7 @@ class _ProxyRequestHandler(socketserver.BaseRequestHandler):
                 return
 
             host, port, origin_form = _parse_http_target(target, header_block)
+            destination_host = host
             if route.profile is not None and scheme != "socks5":
                 upstream = _open_http_proxy_connection(route)
                 parsed_target = urlsplit(target)
@@ -371,7 +374,11 @@ class _ProxyRequestHandler(socketserver.BaseRequestHandler):
                 isinstance(server, _ProxyServer) and server.log_failures
             )
             if client.fileno() >= 0 and not server_is_closing and server_logs_failures:
-                LOGGER.warning("Local proxy request failed: %s", exc)
+                LOGGER.warning(
+                    "Local proxy request to %s failed: %s",
+                    destination_host,
+                    exc,
+                )
         finally:
             if upstream is not None:
                 upstream.close()

@@ -47,20 +47,6 @@ def main() -> int:
 
     if args.proxy_index is not None and args.proxy_list is None:
         parser.error("--proxy-index requires --proxy-list.")
-    if (
-        args.proxy is None
-        and args.proxy_list is None
-        and not proxy_list_path
-        and not settings.contains("proxy_url")
-    ):
-        project_root = os.path.dirname(
-            os.path.dirname(os.path.abspath(__file__))
-        )
-        local_proxy_list = os.path.join(project_root, "proxy.txt")
-        if os.path.isfile(local_proxy_list):
-            proxy_list_path = local_proxy_list
-            proxy_list_index = 0
-
     proxy_profile: ProxyProfile | None = None
     if args.proxy_list is not None:
         proxy_list_path = os.path.abspath(args.proxy_list)

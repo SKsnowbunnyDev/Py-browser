@@ -23,9 +23,9 @@ python -m py_browser
 Application code is grouped in `py_browser/`, with automated tests in `tests/`.
 The root `main.py` remains as a launcher for existing commands.
 
-The browser starts in direct mode unless a proxy is saved. On a first run, it
-automatically uses `proxy.txt` if that file is beside `main.py`. To use a
-proxy, enter an HTTP, HTTPS, or SOCKS5 URL in **Proxy**, or start with one:
+The browser starts in direct mode unless a proxy is saved or explicitly
+provided. To use a proxy, enter an HTTP, HTTPS, or SOCKS5 URL in **Proxy**,
+or start with one:
 
 ```powershell
 python main.py --proxy socks5://127.0.0.1:9050
@@ -71,9 +71,9 @@ socks5://user:password@socks.example:1080
 socks5://socks.example:1080:my-user:my-password
 ```
 
-You can load `proxy.txt` from the current folder explicitly, or it is detected
-beside `main.py` on a first run. `--proxy-index` sets the zero-based starting
-entry for the ordered health check, which wraps to the top of the list:
+You can load `proxy.txt` explicitly with `--proxy-list`.
+`--proxy-index` sets the zero-based starting entry for the ordered health
+check, which wraps to the top of the list:
 
 ```powershell
 python main.py --proxy-list .\proxy.txt
