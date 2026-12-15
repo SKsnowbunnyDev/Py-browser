@@ -249,6 +249,11 @@ class BrowserWindow(QMainWindow):
             "Research current page",
             self.open_research_tab,
         )
+        self._add_menu_action(
+            tools_menu,
+            "Software License Manager",
+            self.open_license_manager,
+        )
 
         self.status_label = QLabel(self.proxy_status_text(), self)
         self.status_label.setObjectName("proxyStatus")
@@ -1198,6 +1203,12 @@ class BrowserWindow(QMainWindow):
             index = self.tabs.indexOf(self.history_tab)
         self.refresh_history_tab()
         self.tabs.setCurrentIndex(index)
+
+    def open_license_manager(self) -> None:
+        from .license_manager import LicenseManagerDialog
+
+        dialog = LicenseManagerDialog.create(self)
+        dialog.exec()
 
     def open_research_tab(self) -> None:
         target = None

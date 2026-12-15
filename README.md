@@ -23,6 +23,18 @@ python -m py_browser
 Application code is grouped in `py_browser/`, with automated tests in `tests/`.
 The root `main.py` remains as a launcher for existing commands.
 
+## Software license manager
+
+Open **Tools → Software License Manager** to issue and validate signed licenses
+for software you own or distribute. The manager supports trial, standard, pro,
+and enterprise tiers; expiration or perpetual licenses; optional machine binding;
+bulk generation; and CSV export. Licenses use Ed25519 signatures.
+
+The signing key pair is created under the current user's application-data
+directory in `license-keys/`. **Never distribute `license_private.pem`**:
+keep it backed up and private. Only the public key may be embedded in a product
+for offline license verification.
+
 The browser starts in direct mode unless a proxy is saved. On a first run, it
 automatically uses `proxy.txt` if that file is beside `main.py`. To use a
 proxy, enter an HTTP, HTTPS, or SOCKS5 URL in **Proxy**, or start with one:
